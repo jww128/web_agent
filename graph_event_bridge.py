@@ -46,7 +46,7 @@ class NodeOutputRecorder:
         messages=self._extract_messages(update)
         if not messages:
             return []
-        execution_key=self._execution_key(
+        execution_key=self.execution_key(
             node_name=node_name,
             state=state_before,
         )
@@ -102,7 +102,7 @@ class NodeOutputRecorder:
          return messages
 
     @staticmethod
-    def _execution_key(
+    def execution_key(
             *,
             node_name: str,
             state:State

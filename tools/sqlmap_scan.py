@@ -57,6 +57,7 @@ def _parse_sqlmap(output:str)->dict:
 
     if not result["injectable_points"]:
         result["raw_tail"]=_extract_key_lines(output)
+    return result
 
 @tool
 def sqlmap_scan(

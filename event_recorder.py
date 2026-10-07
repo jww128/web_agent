@@ -145,10 +145,10 @@ class EventRecorder:
             message: BaseMessage,
             source_key:str | None = None
     )->str:
-        if message.id:
-            return str(message.id)
         if source_key:
             return source_key
+        if message.id:
+            return str(message.id)
         raise ValueError(
             "message has no id; provide a stable source_key"
         )
@@ -202,7 +202,7 @@ class EventRecorder:
                     thread_id=thread_id,
                     dedupe_key=(
                         f"tool_call:{identity}:"
-                        f"{tool_call_id}"
+                        f"index-{index}"
                     ),
                     event_type=EventType.TOOL_CALL,
                     role="assistant",
