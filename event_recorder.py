@@ -1,5 +1,9 @@
 from __future__ import annotations
 from typing import Any,Mapping,Protocol
+import json
+
+from adodbapi.apibase import identity
+from langchain_core.messages import message_to_dict
 from langchain_core.messages import AIMessage,BaseMessage,HumanMessage,SystemMessage,ToolMessage
 from web_agent.event_store import EventType, EventRecord
 
@@ -69,7 +73,7 @@ class EventRecorder:
         """
         match message:
             case SystemMessage():
-                return [
+                records = [
                     self._record_simple_message(
                         thread_id=thread_id,
                         message=message,
@@ -80,7 +84,7 @@ class EventRecorder:
                     )
                 ]
             case HumanMessage():
-                return [
+                records = [
                     self._record_simple_message(
                         thread_id=thread_id,
                         message=message,
@@ -91,14 +95,14 @@ class EventRecorder:
                     )
                 ]
             case AIMessage():
-                return self._record_ai_message(
-                    thread_id=thread_id,
-                    message=message,
-                    intent_id=intent_id,
-                    source_key=source_key
-                )
+                records=self._record_ai_message(
+                        thread_id=thread_id,
+                        message=message,
+                        intent_id=intent_id,
+                        source_key=source_key
+                    )
             case ToolMessage():
-                return [
+                records = [
                     self._record_tool_result(
                         thread_id=thread_id,
                         message=message,
@@ -110,6 +114,30 @@ class EventRecorder:
                     "unsupported message type: "
                     f"{type(message).__name__}"
                 )
+
+        fallback_key=source_key
+        if isinstance(message,ToolMessage) and fallback_key is None:
+            fallback_key=f"tool-result:{message.tool_call_id}"
+
+        identity=self._message_identity(
+            message=message,
+            source_key=fallback_key,
+        )
+        snapshot=message_to_dict(message)
+
+        json.dumps(snapshot,ensure_ascii=False)
+        records.append(
+            self.writer.append(
+                thread_id=thread_id,
+                dedupe_key=f"message-snapshot:{identity}",
+                event_type=EventType.MESSAGE_SNAPSHOT,
+                role=message.type,
+                intent_id=intent_id,
+                content=snapshot,
+                metadata={"message_id": message.id},
+            )
+        )
+        return records
 
     def _record_simple_message(
             self,

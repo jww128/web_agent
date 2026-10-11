@@ -36,6 +36,8 @@ class EventType(StrEnum):
     STATE_CHANGE="state_change"
     CHECKPOINT="checkpoint"
 
+    MESSAGE_SNAPSHOT="message_snapshot"
+
 @dataclass(frozen=True,slots=True)#frozen表示对象创建后是否运行修改对象
 class EventRecord:
     """
