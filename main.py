@@ -1,6 +1,8 @@
 import sys
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
+
+from web_agent import state_projector
 from web_agent.graph import build_graph
 import uuid
 from web_agent.state import make_initial_state
@@ -8,6 +10,9 @@ from pathlib import Path
 from web_agent.event_recorder import EventRecorder
 from web_agent.event_store import BlobStore, EventStore
 from web_agent.graph_event_bridge import NodeOutputRecorder
+from web_agent.checkpoint import CheckpointStore
+from web_agent.node_persistence import NodePersistence
+from web_agent.state_projector import StateProjector
 
 SYSTEM_PROMPT = """
 你是 CTF Web 安全解题 Agent。工作流程：
@@ -42,8 +47,18 @@ def main():
     event_recorder=EventRecorder(event_store)
     event_bridge=NodeOutputRecorder(event_recorder)
 
-    app=build_graph(
+    checkpoint_store=CheckpointStore(
+        event_store
+    )
+    state_projector=StateProjector()
+    persistence=NodePersistence(
         event_bridge=event_bridge,
+        checkpoint_store=checkpoint_store,
+        state_projector=state_projector,
+    )
+
+    app=build_graph(
+        persistence=persistence,
     )
 
     initial_message=[

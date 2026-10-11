@@ -23,6 +23,7 @@ from web_agent.tools.knowledge_tool import knowledge_retrieve
 from web_agent.context import build_context, should_rebuild, summarize_history, KEEP,_parse_summary
 from web_agent.graph_event_bridge import NodeOutputRecorder
 from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
+from web_agent.node_persistence import NodePersistence,fixed_next_node
 from knowledge.store import KnowledgeStore
 
 _knowledge = KnowledgeStore()
@@ -238,9 +239,19 @@ def retry_node(state: State):
         "messages": [SystemMessage(content=feedback)],  # add_messages 自动追加
     }
 
+def verify_checkpoint_next(
+        state: State,
+)->str | None:
+    route=loop_router(state)
+
+    if route=="retry":
+        return "retry"
+
+    return None
+
 def build_graph(
         *,
-        event_bridge:NodeOutputRecorder
+        persistence: NodePersistence,
 ):
     builder=StateGraph(State)
 
@@ -253,7 +264,10 @@ def build_graph(
         wrap_function_node(
             node_name="recon",
             node=recon_node,
-            bridge=event_bridge,
+            persistence=persistence,
+            next_node_resolver=(
+                fixed_next_node("recon_tool")
+            )
         )
     )
     builder.add_node(
@@ -261,7 +275,8 @@ def build_graph(
         wrap_runnable_node(
             node_name="recon_tool",
             node=recon_tool_node,
-            bridge=event_bridge,
+            persistence=persistence,
+            next_node_resolver=recon_router,
         )
     )
     builder.add_node(
@@ -269,7 +284,10 @@ def build_graph(
         wrap_function_node(
             node_name="analyze",
             node=analyze_node,
-            bridge=event_bridge,
+            persistence=persistence,
+            next_node_resolver=(
+                fixed_next_node("exploit")
+            )
         )
     )
     builder.add_node(
@@ -277,7 +295,10 @@ def build_graph(
         wrap_function_node(
             node_name="exploit",
             node=exploit_node,
-            bridge=event_bridge,
+            persistence=persistence,
+            next_node_resolver=(
+                fixed_next_node("exploit_tool")
+            )
         )
     )
     builder.add_node(
@@ -285,7 +306,8 @@ def build_graph(
         wrap_runnable_node(
             node_name="exploit_tool",
             node=exploit_tool_node,
-            bridge=event_bridge,
+            persistence=persistence,
+            next_node_resolver=exploit_router,
         )
     )
     builder.add_node(
@@ -293,7 +315,10 @@ def build_graph(
         wrap_function_node(
             node_name="verify",
             node=verify_node,
-            bridge=event_bridge,
+            persistence=persistence,
+            next_node_resolver=(
+                verify_checkpoint_next
+            )
         )
     )
     builder.add_node(
@@ -301,7 +326,10 @@ def build_graph(
         wrap_function_node(
             node_name="retry",
             node=retry_node,
-            bridge=event_bridge,
+            persistence=persistence,
+            next_node_resolver=(
+                fixed_next_node("recon")
+            )
         )
     )
 
