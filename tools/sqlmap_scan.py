@@ -71,13 +71,13 @@ def sqlmap_scan(
     用 sqlmap（venv 内的纯 Python 库）检测 SQL 注入，返回注入点/参数/注入类型/后端数据库结论。
     batch 自动应答，level 默认 1 控制速度。
     """
-    cmd=[sys.executable,"-m","sqlmap",
+    cmd=[sys.executable,"-m","sqlmap.sqlmap",
          "-u",url,"--batch","--disable-coloring",
          "--level",str(level),"--risk","1","-v","0"]
     if data:
         cmd += ["--data",data]
     if param:
-        cmd += ["--p",param]
+        cmd += ["-p",param]
 
     try:
         proc=subprocess.run(cmd,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout)
@@ -101,6 +101,13 @@ def sqlmap_scan(
         }
 
     parsed=_parse_sqlmap((proc.stdout or "") + (proc.stderr or ""))
+    if proc.returncode != 0:
+        return {
+            "ok":False,
+            "tool":"sqlmap_scan",
+            "data":parsed,
+            "error":f"sqlmap 退出码 {proc.returncode}",
+        }
     return {
         "ok":True,
         "tool":"sqlmap_scan",

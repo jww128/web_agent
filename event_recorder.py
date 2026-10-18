@@ -2,7 +2,6 @@ from __future__ import annotations
 from typing import Any,Mapping,Protocol
 import json
 
-from adodbapi.apibase import identity
 from langchain_core.messages import message_to_dict
 from langchain_core.messages import AIMessage,BaseMessage,HumanMessage,SystemMessage,ToolMessage
 from web_agent.event_store import EventType, EventRecord
