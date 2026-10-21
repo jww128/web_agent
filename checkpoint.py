@@ -6,7 +6,7 @@ from typing import Any,Final,TypeVar,cast
 from web_agent.event_store import EventRecord,EventStore,EventType
 from web_agent.state import State
 
-CHECKPOINT_SCHEMA_VERSION:Final=1
+CHECKPOINT_SCHEMA_VERSION:Final=2
 
 CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
     "target",
@@ -54,6 +54,7 @@ class LoadCheckpoint:
     schema_version:int
     next_node:str | None
     state:dict[str, Any]
+    context_ref:str | None= None
 
 T=TypeVar("T")
 def _json_clone(value: T) -> T:
@@ -75,6 +76,16 @@ def _json_clone(value: T) -> T:
     restored=json.loads(serialized)
     return cast(T, restored)
 
+def _validate_context_ref(value:object)->str|None:
+    """校验从外部输入或JSON中读取的上下文引用"""
+    if value is None:
+        return None
+    if not isinstance(value,str) or not value:
+        raise ValueError(
+            "checkpoint context_ref must be a str or None"
+        )
+    return value
+
 class CheckpointStore:
 
     def __init__(
@@ -90,6 +101,7 @@ class CheckpointStore:
             checkpoint_key:str,
             state:State,
             next_node:str | None,
+            context_ref:str | None=None,
     )->EventRecord:
         """
                保存 Checkpoint。
@@ -97,6 +109,10 @@ class CheckpointStore:
                checkpoint_key 必须表示一次稳定的逻辑检查点，
                重试时必须保持相同。
         """
+        context_ref=_validate_context_ref(context_ref)
+        if context_ref is not None:
+            self.event_store.blob_store.get_text(context_ref)
+
         projected_state={
             field:state[field]
             for field in CHECKPOINT_STATE_FIELDS
@@ -106,7 +122,8 @@ class CheckpointStore:
         payload={
             "schema_version":CHECKPOINT_SCHEMA_VERSION,
             "next_node":next_node,
-            "state":_json_clone(projected_state)
+            "state":_json_clone(projected_state),
+            "context_ref":context_ref,
         }
 
         return self.event_store.append(
@@ -145,9 +162,15 @@ class CheckpointStore:
         schema_version=payload.get(
             "schema_version"
         )
-        if schema_version != CHECKPOINT_SCHEMA_VERSION:
+        if (
+            type(schema_version) is not int
+            or schema_version not in (
+            1,
+            CHECKPOINT_SCHEMA_VERSION
+        )
+        ):
             raise ValueError(
-                "unsupported checkpoint schema version:"
+                "unsupported checkpoint schema version: "
                 f"{schema_version}"
             )
 
@@ -163,10 +186,21 @@ class CheckpointStore:
                 "checkpoint state must be a dict"
             )
 
+        context_ref=None
+        if schema_version==2:
+            if "context_ref" not in payload:
+                raise ValueError(
+                    "v2 checkpoint missing context_ref"
+                )
+            context_ref=_validate_context_ref(
+                payload["context_ref"]
+            )
+
         return LoadCheckpoint(
             event_id=event.event_id,
             sequence=event.sequence,
             schema_version=schema_version,
             next_node=next_node,
             state=_json_clone(state),
+            context_ref=context_ref,
         )
