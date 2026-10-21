@@ -129,3 +129,46 @@ class NodeOutputRecorder:
             f":exploit-{exploit_iteration}"
             f":epoch-{epoch}"
         )
+
+    def normalize_update(
+            self,
+            *,
+            thread_id: str,
+            node_name: str,
+            state_before: State,
+            update:Mapping[str, Any]
+    )->dict[str, Any]:
+        if any(
+            not message.id
+            for message in state_before.get("messages",[])
+        ):
+            raise ValueError(
+                "state_before messages must already have ids"
+            )
+        normalized=dict(update)
+        if normalized.get("messages") is None:
+            normalized.pop("messages", None)
+            return normalized
+        execution_key=self.execution_key(
+            node_name=node_name,
+            state=state_before,
+        )
+        messages:list[BaseMessage]=[]
+        for index,message in enumerate(
+            self._extract_messages(update)
+        ):
+            copied=message.model_copy(deep=True)
+            if isinstance(copied,RemoveMessage):
+                if not copied.id:
+                    raise ValueError(
+                        "RemoveMessage must have a target id"
+                    )
+
+            elif not copied.id:
+                copied.id=(
+                    f"{thread_id}:{execution_key}:message-{index}"
+                )
+            messages.append(copied)
+
+        normalized["messages"] = messages
+        return normalized

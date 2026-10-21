@@ -5,7 +5,6 @@ import logging
 from collections.abc import  Callable,Mapping
 from typing import Any,Literal,Protocol,TypeAlias
 from langchain_core.runnables import RunnableConfig
-from functools import wraps
 
 from web_agent.node_persistence import NextNodeResolver,NodePersistence
 from web_agent.state import State
@@ -103,7 +102,6 @@ def wrap_function_node(
             f"unsupported failure policy: {failure_policy}"
         )
 
-    @wraps(node)
     def wrapped(
         state: State,
         config: RunnableConfig,

@@ -10,6 +10,7 @@ from web_agent.checkpoint import CheckpointStore
 from web_agent.graph_event_bridge import NodeOutputRecorder
 from web_agent.state import State
 from web_agent.state_projector import StateProjector
+from web_agent.context_snapshot import ContextSnapshotStore
 
 NextNodeResolver:TypeAlias=Callable[
     [State],
@@ -77,6 +78,7 @@ class NodePersistence:
     event_bridge:NodeOutputRecorder
     state_projector:StateProjector
     checkpoint_store:CheckpointStore
+    context_snapshots:ContextSnapshotStore
 
     def commit(
             self,
@@ -87,7 +89,12 @@ class NodePersistence:
             update:Mapping[str, Any],
             next_node_resolver:NextNodeResolver
     )->dict[str,Any]:
-        normalized_update=dict(update)
+        normalized_update=self.event_bridge.normalize_update(
+            thread_id=thread_id,
+            node_name=node_name,
+            state_before=state_before,
+            update=update,
+        )
         self.event_bridge.record_update(
             thread_id=thread_id,
             node_name=node_name,
@@ -127,6 +134,9 @@ class NodePersistence:
             )
         )
 
+        context_ref=self.context_snapshots.save(
+            messages=routing_state.get("messages",[]),
+        )
         self.checkpoint_store.save(
             thread_id=thread_id,
             checkpoint_key=(
@@ -134,6 +144,7 @@ class NodePersistence:
             ),
             state=structed_state,
             next_node=next_node,
+            context_ref=context_ref,
         )
 
         return normalized_update

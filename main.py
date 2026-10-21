@@ -13,6 +13,7 @@ from web_agent.graph_event_bridge import NodeOutputRecorder
 from web_agent.checkpoint import CheckpointStore
 from web_agent.node_persistence import NodePersistence
 from web_agent.state_projector import StateProjector
+from web_agent.context_snapshot import ContextSnapshotStore
 
 SYSTEM_PROMPT = """
 你是 CTF Web 安全解题 Agent。工作流程：
@@ -55,6 +56,9 @@ def main():
         event_bridge=event_bridge,
         checkpoint_store=checkpoint_store,
         state_projector=state_projector,
+        context_snapshots=ContextSnapshotStore(
+            event_store.blob_store
+        )
     )
 
     app=build_graph(
