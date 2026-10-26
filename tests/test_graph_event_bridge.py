@@ -1,11 +1,13 @@
 from langchain_core.messages import (
     SystemMessage,
+    message_to_dict,
 )
 
 from web_agent.event_recorder import EventRecorder
 from web_agent.event_store import (
     BlobStore,
     EventStore,
+    EventType,
 )
 from web_agent.graph_event_bridge import (
     NodeOutputRecorder,
@@ -52,11 +54,16 @@ def test_record_node_update(tmp_path):
         update=update,
     )
 
-    assert len(records) == 1
-
     events = list(store.iter_events("thread-1"))
-    assert len(events) == 1
+    assert [record.event_id for record in records] == [
+        event.event_id for event in events
+    ]
+    assert [event.event_type for event in events] == [
+        EventType.SYSTEM_MESSAGE,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
     assert store.load_content(events[0]) == "开始第一轮侦察"
+    assert store.load_content(events[1]) == message_to_dict(update["messages"][0])
 
 
 def test_retrying_same_node_update_is_idempotent(
@@ -89,8 +96,16 @@ def test_retrying_same_node_update_is_idempotent(
 
     events = list(store.iter_events("thread-1"))
 
-    assert first[0].event_id == replayed[0].event_id
-    assert len(events) == 1
+    assert [event.event_id for event in first] == [
+        event.event_id for event in replayed
+    ]
+    assert [event.event_id for event in events] == [
+        event.event_id for event in first
+    ]
+    assert [event.event_type for event in events] == [
+        EventType.SYSTEM_MESSAGE,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
 
 
 def test_next_iteration_is_a_new_event(tmp_path):
@@ -115,14 +130,14 @@ def test_next_iteration_is_a_new_event(tmp_path):
         ]
     }
 
-    bridge.record_update(
+    first = bridge.record_update(
         thread_id="thread-1",
         node_name="recon",
         state_before=first_state,
         update=first_update,
     )
 
-    bridge.record_update(
+    second = bridge.record_update(
         thread_id="thread-1",
         node_name="recon",
         state_before=second_state,
@@ -131,5 +146,15 @@ def test_next_iteration_is_a_new_event(tmp_path):
 
     events = list(store.iter_events("thread-1"))
 
-    # 内容相同，但属于两次不同的合法节点执行。
-    assert len(events) == 2
+    # 每次执行均保存语义事件与快照，事件身份不同但内容 Blob 可以复用。
+    assert [event.event_type for event in events] == [
+        EventType.SYSTEM_MESSAGE,
+        EventType.MESSAGE_SNAPSHOT,
+        EventType.SYSTEM_MESSAGE,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
+    assert {event.event_id for event in first}.isdisjoint(
+        event.event_id for event in second
+    )
+    assert first[0].content_ref == second[0].content_ref
+    assert first[1].content_ref == second[1].content_ref

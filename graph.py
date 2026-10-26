@@ -4,8 +4,7 @@ import re
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.messages import SystemMessage, RemoveMessage
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.graph import END,START,StateGraph
+from langgraph.graph import END,StateGraph
 from langgraph.prebuilt import ToolNode
 
 from web_agent.state import State
@@ -24,6 +23,7 @@ from web_agent.context import build_context, should_rebuild, summarize_history, 
 from web_agent.graph_event_bridge import NodeOutputRecorder
 from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
 from web_agent.node_persistence import NodePersistence,fixed_next_node
+from web_agent.execution import compile_from_entry
 from knowledge.store import KnowledgeStore
 
 _knowledge = KnowledgeStore()
@@ -252,6 +252,7 @@ def verify_checkpoint_next(
 def build_graph(
         *,
         persistence: NodePersistence,
+        entry_node: str = "recon",
 ):
     builder=StateGraph(State)
 
@@ -333,7 +334,6 @@ def build_graph(
         )
     )
 
-    builder.add_edge(START,"recon")
     builder.add_edge("recon","recon_tool")
     builder.add_conditional_edges(
         "recon_tool",recon_router,
@@ -351,4 +351,4 @@ def build_graph(
     )
     builder.add_edge("retry", "recon")
 
-    return builder.compile(checkpointer=InMemorySaver())
+    return compile_from_entry(builder, entry_node=entry_node)

@@ -2,6 +2,7 @@ from langchain_core.messages import (
     AIMessage,
     HumanMessage,
     ToolMessage,
+    message_to_dict,
 )
 
 from web_agent.event_recorder import EventRecorder
@@ -34,11 +35,14 @@ def test_record_human_message(tmp_path):
         message=message,
     )
 
-    assert len(records) == 1
-    assert records[0].event_type == EventType.USER_MESSAGE
+    assert [record.event_type for record in records] == [
+        EventType.USER_MESSAGE,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
 
     content = store.load_content(records[0])
     assert content == "目标是授权的 CTF 靶场"
+    assert store.load_content(records[1]) == message_to_dict(message)
 
 
 def test_record_ai_tool_call_and_result(tmp_path):
@@ -81,13 +85,26 @@ def test_record_ai_tool_call_and_result(tmp_path):
 
     events = list(store.iter_events("thread-1"))
 
-    assert len(ai_records) == 2
-    assert len(tool_records) == 1
-    assert len(events) == 3
-
-    assert events[0].event_type == EventType.ASSISTANT_MESSAGE
-    assert events[1].event_type == EventType.TOOL_CALL
-    assert events[2].event_type == EventType.TOOL_RESULT
+    assert [record.event_type for record in ai_records] == [
+        EventType.ASSISTANT_MESSAGE,
+        EventType.TOOL_CALL,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
+    assert [record.event_type for record in tool_records] == [
+        EventType.TOOL_RESULT,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
+    assert [event.event_type for event in events] == [
+        EventType.ASSISTANT_MESSAGE,
+        EventType.TOOL_CALL,
+        EventType.MESSAGE_SNAPSHOT,
+        EventType.TOOL_RESULT,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
+    assert store.load_content(ai_records[-1]) == message_to_dict(ai_message)
+    assert store.load_content(tool_records[-1]) == message_to_dict(tool_message)
+    assert ai_records[1].metadata["tool_call_id"] == "call-001"
+    assert tool_records[0].metadata["tool_call_id"] == "call-001"
 
 
 def test_replaying_message_does_not_duplicate_events(
@@ -112,5 +129,14 @@ def test_replaying_message_does_not_duplicate_events(
 
     events = list(store.iter_events("thread-1"))
 
-    assert first[0].event_id == replayed[0].event_id
-    assert len(events) == 1
+    # 语义事件和消息快照都必须复用原事件身份。
+    assert [event.event_id for event in first] == [
+        event.event_id for event in replayed
+    ]
+    assert [event.event_id for event in events] == [
+        event.event_id for event in first
+    ]
+    assert [event.event_type for event in events] == [
+        EventType.USER_MESSAGE,
+        EventType.MESSAGE_SNAPSHOT,
+    ]
