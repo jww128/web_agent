@@ -37,6 +37,7 @@ class EventType(StrEnum):
     CHECKPOINT="checkpoint"
 
     MESSAGE_SNAPSHOT="message_snapshot"
+    MESSAGE_ARCHIVE="message_archive"
 
 @dataclass(frozen=True,slots=True)#frozen表示对象创建后是否运行修改对象
 class EventRecord:

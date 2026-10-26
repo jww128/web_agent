@@ -70,6 +70,17 @@ class ContextSnapshotStore:
             *,
             content_ref:str
     )->list[BaseMessage]:
+        return [
+            message
+            for message, _ in self.load_with_refs(content_ref=content_ref)
+        ]
+
+    def load_with_refs(
+            self,
+            *,
+            content_ref: str,
+    ) -> list[tuple[BaseMessage, str]]:
+        """按同一份不可变清单读取消息及其版本引用，不重新保存正文。"""
         manifest=json.loads(
             self.blob_store.get_text(content_ref)
         )
@@ -102,4 +113,5 @@ class ContextSnapshotStore:
         messages=messages_from_dict(payloads)
         _validate(messages)
 
-        return messages
+        # Python 语法：strict=True 要求两个序列长度一致，避免静默错配版本。
+        return list(zip(messages, refs, strict=True))
