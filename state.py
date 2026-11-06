@@ -251,8 +251,9 @@ class State(TypedDict, total=False):
     # messages 只是模型运行上下文，不是长期事实真源。
     messages: Annotated[list[AnyMessage], add_messages]
 
-    # 当前旧版摘要。后续阶段再升级为可恢复 Checkpoint。
+    # 当前摘要正文供上下文组装使用；引用指向不可变摘要版本。
     summary: str
+    summary_ref: dict[str, str] | None
 
     # 上下文重建次数。
     epoch: int
@@ -331,6 +332,7 @@ def make_initial_state(
 
         "messages": messages,
         "summary": "",
+        "summary_ref": None,
         "epoch": 0,
 
         "facts": {},

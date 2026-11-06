@@ -481,6 +481,17 @@ class EventStore:
             return None
         return self._row_to_event(row)
 
+    def get_by_dedupe_key(
+            self, *, thread_id: str, dedupe_key: str,
+    )->EventRecord | None:
+        """按已有唯一索引定位操作，供中断后的幂等重放复用结果。"""
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT * FROM events WHERE thread_id=? AND dedupe_key=?",
+                (thread_id, dedupe_key),
+            ).fetchone()
+        return None if row is None else self._row_to_event(row)
+
     def get_latest_event(
             self,
             thread_id:str,
