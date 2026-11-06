@@ -1,10 +1,13 @@
 from __future__ import annotations
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from langchain_core.messages import BaseMessage,RemoveMessage,message_to_dict,messages_from_dict
 
 from web_agent.event_store import BlobStore
+
+if TYPE_CHECKING:
+    from web_agent._history_codec import _HistoryMessageCodec
 
 def _encode(value: Any)->str:
     """生成形式稳定、严格的json"""
@@ -45,11 +48,29 @@ class ContextSnapshotStore:
             self,
             *,
             messages: Sequence[BaseMessage],
+            thread_id: str | None = None,
+            history_codec: _HistoryMessageCodec | None = None,
     )->str:
         _validate(messages)
+        stored = []
+        for message in messages:
+            if history_codec is not None:
+                if not isinstance(thread_id, str) or not thread_id:
+                    raise ValueError("history codec requires a thread_id")
+                message = history_codec.to_storage(thread_id=thread_id, message=message)
+            elif "history_reference" in message.additional_kwargs:
+                # 归档内部可保存已经轻量化的引用；展开载荷必须通过 codec。
+                from web_agent._history_archive import _reference, _reference_stub
+
+                stub = _reference_stub(message, _reference(message.additional_kwargs["history_reference"]))
+                if message_to_dict(stub) != message_to_dict(message):
+                    raise ValueError("expanded history reference requires a message codec")
+            elif "history_view" in message.additional_kwargs:
+                raise ValueError("history view requires a history reference")
+            stored.append(message)
         serialized=[
             _encode(message_to_dict(message))
-            for message in messages
+            for message in stored
         ]
         refs:list[str]=[]
         for raw in serialized:
@@ -68,12 +89,19 @@ class ContextSnapshotStore:
     def load(
             self,
             *,
-            content_ref:str
+            content_ref:str,
+            thread_id: str | None = None,
+            history_codec: _HistoryMessageCodec | None = None,
     )->list[BaseMessage]:
-        return [
+        messages = [
             message
             for message, _ in self.load_with_refs(content_ref=content_ref)
         ]
+        if history_codec is not None:
+            if not isinstance(thread_id, str) or not thread_id:
+                raise ValueError("history codec requires a thread_id")
+            return [history_codec.prepare(thread_id=thread_id, message=message) for message in messages]
+        return messages
 
     def load_with_refs(
             self,

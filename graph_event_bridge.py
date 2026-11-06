@@ -168,6 +168,8 @@ class NodeOutputRecorder:
                 copied.id=(
                     f"{thread_id}:{execution_key}:message-{index}"
                 )
+            if not isinstance(copied, RemoveMessage):
+                copied = self.recorder.prepare_message(thread_id=thread_id, message=copied)
             messages.append(copied)
 
         normalized["messages"] = messages

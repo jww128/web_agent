@@ -1,10 +1,12 @@
 from __future__ import annotations
 from langchain_core.messages import BaseMessage,messages_from_dict
 from web_agent.event_store import EventStore,EventType
+from web_agent._history_codec import _HistoryMessageCodec
 
 class MessageRebuilder:
     def __init__(self,event_store: EventStore):
         self.event_store = event_store
+        self.history_codec = _HistoryMessageCodec(event_store)
 
     def load_messages(
             self,
@@ -28,6 +30,6 @@ class MessageRebuilder:
                 )
 
             restored=messages_from_dict([payload])
-            messages.append(restored[0])
+            messages.append(self.history_codec.prepare(thread_id=thread_id, message=restored[0]))
 
         return messages

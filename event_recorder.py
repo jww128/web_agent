@@ -4,7 +4,8 @@ import json
 
 from langchain_core.messages import message_to_dict
 from langchain_core.messages import AIMessage,BaseMessage,HumanMessage,SystemMessage,ToolMessage
-from web_agent.event_store import EventType, EventRecord
+from web_agent.event_store import EventType, EventRecord, EventStore
+from web_agent._history_codec import _HistoryMessageCodec
 
 
 class EventWriter(Protocol):
@@ -50,8 +51,28 @@ class EventRecorder:
     3. tool_call
     4. ...
     """
-    def __init__(self,writer:EventWriter):
+    def __init__(self,writer:EventWriter, *, history_codec: _HistoryMessageCodec | None = None):
         self.writer = writer
+        self.history_codec = history_codec
+        if self.history_codec is None and isinstance(writer, EventStore):
+            self.history_codec = _HistoryMessageCodec(writer)
+
+    def prepare_message(self, *, thread_id: str, message: BaseMessage) -> BaseMessage:
+        """先固定历史展示，再将同一份消息返回运行窗口。"""
+        if self.history_codec is not None:
+            return self.history_codec.prepare(thread_id=thread_id, message=message)
+        if "history_reference" in message.additional_kwargs or "history_view" in message.additional_kwargs:
+            raise ValueError("history reference requires a message codec")
+        return message
+
+    @staticmethod
+    def _semantic_content(message: BaseMessage) -> Any:
+        if "history_reference" in message.additional_kwargs:
+            return {
+                "history_reference": message.additional_kwargs["history_reference"],
+                "history_view": message.additional_kwargs["history_view"],
+            }
+        return message.content
 
     def record_message(
             self,
@@ -70,6 +91,9 @@ class EventRecorder:
         返回 list[EventRecord]：
             因为 AIMessage 可能同时包含多次工具调用。
         """
+        message = self.prepare_message(thread_id=thread_id, message=message)
+        if self.history_codec is not None:
+            message = self.history_codec.to_storage(thread_id=thread_id, message=message)
         match message:
             case SystemMessage():
                 records = [
@@ -158,7 +182,7 @@ class EventRecorder:
             event_type=event_type,
             role=role,
             intent_id=intent_id,
-            content=message.content,
+            content=self._semantic_content(message),
             metadata={
                 "message_id": message.id,
                 "message_class":type(message).__name__,
@@ -203,7 +227,7 @@ class EventRecorder:
                 event_type=EventType.ASSISTANT_MESSAGE,
                 role="assistant",
                 intent_id=intent_id,
-                content=message.content,
+                content=self._semantic_content(message),
                 token_count=self._output_token_count(
                     message
                 ),
@@ -274,7 +298,7 @@ class EventRecorder:
             event_type=EventType.TOOL_RESULT,
             role="tool",
             intent_id=intent_id,
-            content=message.content,
+            content=self._semantic_content(message),
             metadata={
                 "message_id": message.id,
                 "tool_call_id": tool_call_id,

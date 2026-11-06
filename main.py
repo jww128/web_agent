@@ -189,7 +189,11 @@ def main(
                 checkpoint_key="initial",
                 state=initial_state,
                 next_node="recon",
-                context_ref=snapshots.save(messages=initial_state["messages"]),
+                context_ref=snapshots.save(
+                    messages=initial_state["messages"],
+                    thread_id=thread_id,
+                    history_codec=recorder.history_codec,
+                ),
             )
             print(f"任务 ID: {thread_id}", flush=True)
             print(

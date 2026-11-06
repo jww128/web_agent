@@ -136,6 +136,8 @@ class NodePersistence:
 
         context_ref=self.context_snapshots.save(
             messages=routing_state.get("messages",[]),
+            thread_id=thread_id,
+            history_codec=self.event_bridge.recorder.history_codec,
         )
         self.checkpoint_store.save(
             thread_id=thread_id,

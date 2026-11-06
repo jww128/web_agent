@@ -10,6 +10,7 @@ from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.message_rebuilder import MessageRebuilder
 from web_agent.state import State
+from web_agent._history_codec import _HistoryMessageCodec
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +73,7 @@ class RecoveryLoader:
         self.checkpoint_store = checkpoint_store
         self.message_rebuilder = message_rebuilder
         self.context_snapshots = context_snapshots
+        self.history_codec = _HistoryMessageCodec(checkpoint_store.event_store)
 
     def load_latest(
         self,
@@ -95,7 +97,9 @@ class RecoveryLoader:
             # 不能用原始历史代替这个窗口。
             active_messages = tuple(
                 self.context_snapshots.load(
-                    content_ref=checkpoint.context_ref
+                    content_ref=checkpoint.context_ref,
+                    thread_id=thread_id,
+                    history_codec=self.history_codec,
                 )
             )
 
