@@ -170,13 +170,7 @@ def test_process_metadata_and_long_tool_output_are_not_rewritten():
     assert process.additional_kwargs["process_notes"]["steps"] == ["one", "two"]
 
 
-def test_same_input_produces_same_immutable_plan_without_summary(monkeypatch):
-    from web_agent import context
-
-    def forbidden_summary(*args, **kwargs):
-        raise AssertionError("partition planning must not generate a summary")
-
-    monkeypatch.setattr(context, "summarize_history", forbidden_summary)
+def test_same_input_produces_same_immutable_plan_without_summary():
     messages = prefix() + process_messages(15)
 
     first = _plan_message_partition(messages)

@@ -1,0 +1,425 @@
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict
+from langchain_core.tools import tool
+from langgraph.graph.message import add_messages
+from langgraph.graph import END, StateGraph
+from langgraph.prebuilt import ToolNode
+
+from web_agent.context import build_context
+from web_agent.context_runtime import (
+    ContextBoundary, ContextBudgetExceeded, ContextSettings, estimate_input, make_history_tool,
+)
+from web_agent._context_compression import _ContextCompressor
+from web_agent._history_archive import _reference
+from web_agent.checkpoint import CheckpointStore
+from web_agent.context_snapshot import ContextSnapshotStore
+from web_agent.event_recorder import EventRecorder
+from web_agent.event_store import BlobStore, EventStore, EventType
+from web_agent.execution import compile_from_entry, resume_thread
+from web_agent.graph import build_graph
+from web_agent.graph_event_bridge import NodeOutputRecorder
+from web_agent.message_rebuilder import MessageRebuilder
+from web_agent.node_persistence import NodePersistence
+from web_agent.recovery_view import RecoveryLoader
+from web_agent.state import State, make_initial_state
+from web_agent.state_projector import StateProjector
+
+
+CONFIG = {"configurable": {"thread_id": "t"}, "recursion_limit": 100}
+
+
+def summary(text="small"):
+    return json.dumps(dict(target_info=text, attempts="done", leads="pending", knowledge="keep"))
+
+
+class Summarizer:
+    def __init__(self, error=None):
+        self.calls = 0
+        self.error = error
+
+    def invoke(self, messages):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return AIMessage(content=summary())
+
+
+class Primary:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.bindings = []
+
+    def bind_tools(self, tools, **kwargs):
+        self.bindings.append((tools, kwargs))
+        return self
+
+    def invoke(self, messages, config=None):
+        self.calls.append(deepcopy(messages))
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response(messages) if callable(response) else response
+
+
+def runtime(tmp_path):
+    events = EventStore(tmp_path / "events.sqlite3", BlobStore(tmp_path / "blobs"))
+    persistence = NodePersistence(
+        NodeOutputRecorder(EventRecorder(events)), StateProjector(),
+        CheckpointStore(events), ContextSnapshotStore(events.blob_store),
+    )
+    loader = RecoveryLoader(
+        persistence.checkpoint_store, MessageRebuilder(events), persistence.context_snapshots,
+    )
+    return events, persistence, loader
+
+
+def initial(long=False):
+    return make_initial_state(target="local", goal="task", messages=[
+        SystemMessage(id="sys", content="fixed system {exact}"),
+        HumanMessage(id="task", content="fixed task {exact}"),
+        AIMessage(id="old", content="ARCHIVED_BODY_" + "a" * (18000 if long else 10)),
+        *[AIMessage(id=f"tail-{i}", content=f"recent {i}") for i in range(12)],
+    ])
+
+
+def services(primary, summarizer=None, tools=()):
+    return SimpleNamespace(
+        model=primary, summarizer=summarizer or Summarizer(),
+        knowledge=SimpleNamespace(recall=lambda *args, **kwargs: []),
+        recon_tools=list(tools), exploit_tools=list(tools),
+    )
+
+
+def apply(state, update):
+    return {**state, **update, "messages": add_messages(state["messages"], update.get("messages", []))}
+
+
+def boundary(persistence, model, settings):
+    return ContextBoundary(
+        settings=settings, persistence=persistence, summarizer=model,
+        request_builder=build_context, tools=[], stage="recon",
+    )
+
+
+def test_settings_require_explicit_window_and_reserve():
+    with pytest.raises(ValueError, match="CONTEXT_WINDOW"):
+        ContextSettings.from_environment({})
+    s = ContextSettings.from_environment({"CONTEXT_WINDOW": "10000", "CONTEXT_OUTPUT_RESERVE": "1000"})
+    assert s.input_budget == 9000 and s.trigger_ratio == .8 and s.retry_messages == 12
+
+
+@pytest.mark.parametrize("settings", [
+    (100, 100), (100, 0), (100, 10, 1), (100, 10, float("nan")),
+    (100, 10, .8, 0), (True, 1),
+])
+def test_invalid_settings(settings):
+    with pytest.raises(ValueError):
+        ContextSettings(*settings)
+
+
+def test_estimator_includes_schema_and_non_ascii_without_truncating():
+    @tool
+    def local(value: str):
+        """A local tool with its input schema."""
+        return value
+    message = HumanMessage(content="完整文本" * 500)
+    before = message_to_dict(message)
+    assert estimate_input([message], [local]) > estimate_input([message]) >= len(message.content.encode("utf-8"))
+    assert message_to_dict(message) == before
+
+
+def test_boundary_rejects_incomplete_tool_group_before_summary_or_checkpoint(tmp_path):
+    events, persistence, _ = runtime(tmp_path)
+    state, model = initial(), Summarizer()
+    state["messages"].extend([
+        AIMessage(id="calls", content="wait", tool_calls=[
+            dict(id="first", name="local", args={}), dict(id="second", name="local", args={}),
+        ]),
+        ToolMessage(id="first-result", tool_call_id="first", content="partial"),
+    ])
+    with pytest.raises(ValueError, match="完整返回工具结果"):
+        boundary(persistence, model, ContextSettings(100000, 1000)).invoke(state, CONFIG)
+    assert model.calls == 0 and list(events.iter_events("t")) == []
+
+
+def test_prefix_keeps_originals_before_summary_and_is_stable_for_appends():
+    state = initial()
+    state.update(summary=summary(), summary_ref=dict(archive_event_id="a", message_id="s"))
+    first = build_context(state)
+    state["messages"].append(AIMessage(id="append", content="new"))
+    second = build_context(state)
+    assert [message_to_dict(m) for m in first[:2]] == [message_to_dict(m) for m in state["messages"][:2]]
+    assert [message_to_dict(m) for m in second[:-1]] == [message_to_dict(m) for m in first]
+    assert any("read_history" in m.content for m in first[2:])
+
+
+def test_failure_cooldown_counts_new_messages_and_survives_restart(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    state, model = initial(), Summarizer(error=RuntimeError("test unavailable"))
+    node = boundary(persistence, model, ContextSettings(100000, 1000, .001))
+    state = apply(state, node.invoke(state, CONFIG))
+    failed_at = state["context_control"]["failed_at_count"]
+    assert model.calls == 1
+    # 重新打开数据库，恢复点保存等待位置。
+    _, persistence, loader = runtime(tmp_path)
+    state = loader.load_latest(thread_id="t").to_state()
+    node = boundary(persistence, model, ContextSettings(100000, 1000, .001))
+    for i in range(11):
+        state["messages"].append(AIMessage(id=f"added-{i}", content="new"))
+        state = apply(state, node.invoke(state, CONFIG))
+    assert model.calls == 1
+    assert state["context_control"]["observed_count"] == failed_at + 11
+    state["messages"].append(AIMessage(id="added-11", content="new"))
+    state = apply(state, node.invoke(state, CONFIG))
+    assert model.calls == 2
+    assert state["context_control"]["failed_at_count"] == failed_at + 12
+
+
+def test_repeated_boundary_same_window_is_idempotent(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    node = boundary(persistence, Summarizer(), ContextSettings(100000, 1000))
+    state = initial()
+    state = apply(state, node.invoke(state, CONFIG))
+    state = apply(state, node.invoke(state, CONFIG))
+    before = len(list(events.iter_events("t")))
+    node.invoke(state, CONFIG)
+    assert len(list(events.iter_events("t"))) == before
+
+
+def test_overflow_failed_compression_saves_full_snapshot_and_stops(tmp_path):
+    _, persistence, loader = runtime(tmp_path)
+    state, model = initial(long=True), Summarizer(error=RuntimeError("unavailable"))
+    node = boundary(persistence, model, ContextSettings(6000, 1000))
+    with pytest.raises(ContextBudgetExceeded, match="快照已保存"):
+        node.invoke(state, CONFIG)
+    view = loader.load_latest(thread_id="t")
+    restored = view.to_state()
+    assert view.next_node == "context_recon"
+    assert restored["messages"] == state["messages"] and restored["summary"] == ""
+    assert restored["context_control"]["failure_reason"] == "model_failed"
+    assert model.calls == 1
+
+
+def test_successful_compression_still_over_budget_stops_without_another_attempt(tmp_path):
+    _, persistence, loader = runtime(tmp_path)
+    state, model = initial(long=True), Summarizer()
+    state["messages"][-1].content = "RECENT_MUST_REMAIN" * 1000
+    node = boundary(persistence, model, ContextSettings(6000, 1000))
+    with pytest.raises(ContextBudgetExceeded):
+        node.invoke(state, CONFIG)
+    restored = loader.load_latest(thread_id="t").to_state()
+    assert model.calls == 1 and restored["epoch"] == 1
+    assert restored["messages"][-1].content == state["messages"][-1].content
+    assert "old" not in [m.id for m in restored["messages"]]
+
+
+def test_actual_request_guard_catches_dynamic_extra_and_saves_snapshot(tmp_path):
+    _, persistence, loader = runtime(tmp_path)
+    state = initial()
+    node = boundary(persistence, Summarizer(), ContextSettings(8000, 1000))
+    state = apply(state, node.invoke(state, CONFIG))
+    with pytest.raises(ContextBudgetExceeded):
+        node.check_actual_request(state, CONFIG, [*build_context(state), HumanMessage(content="x" * 9000)])
+    assert loader.load_latest(thread_id="t").next_node == "context_recon"
+
+
+def test_changed_budget_after_repeated_stop_does_not_collide_with_old_checkpoint(tmp_path):
+    _, persistence, loader = runtime(tmp_path)
+    state = initial(long=True)
+    model = Summarizer(error=RuntimeError("unavailable"))
+    node = boundary(persistence, model, ContextSettings(6000, 1000))
+    for _ in range(2):
+        with pytest.raises(ContextBudgetExceeded):
+            node.invoke(state, CONFIG)
+        state = loader.load_latest(thread_id="t").to_state()
+    larger = boundary(persistence, model, ContextSettings(100000, 1000))
+    update = larger.invoke(state, CONFIG)
+    assert update["context_control"]["stop_reason"] is None
+    assert loader.load_latest(thread_id="t").next_node == "recon"
+    assert model.calls == 1
+
+
+def test_history_tool_uses_config_and_persists_reference_only(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    result = _ContextCompressor(events, Summarizer()).prepare(thread_id="t", state=initial(long=True))
+    tool_ = make_history_tool(events)
+    schema = tool_.tool_call_schema.model_json_schema()["properties"]
+    assert set(schema) == {"archive_event_id", "message_id"}
+    request = AIMessage(id="request", content="read", tool_calls=[dict(
+        id="history-call", name="read_history", args=result.reference.to_dict(),
+    )])
+    builder = StateGraph(State)
+    builder.add_node("tools", ToolNode([tool_]))
+    builder.add_edge("tools", END)
+    graph = compile_from_entry(builder, entry_node="tools")
+    output = graph.invoke({"messages": [request]}, config=CONFIG)["messages"][-1]
+    assert output.tool_call_id == "history-call" and "ARCHIVED_BODY_" in output.content
+    persistence.event_bridge.recorder.record_message(thread_id="t", message=output.model_copy(update={"id": "recall"}))
+    snapshots = [e for e in events.iter_events("t") if e.event_type == EventType.MESSAGE_SNAPSHOT]
+    assert len(snapshots) == 1
+    saved = events.load_content(snapshots[0])
+    assert saved["data"]["content"] == "" and "ARCHIVED_BODY_" not in json.dumps(saved)
+    other = graph.invoke({"messages": [request]}, config={"configurable": {"thread_id": "other"}})["messages"][-1]
+    assert json.loads(other.content)["主体消息"]["原文"] is None
+
+
+def test_production_graph_compresses_recalls_and_recovers_after_manual_stop(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    state = initial(long=True)
+    summarizer = Summarizer()
+    def request_history(messages):
+        checkpoint = loader.load_latest(thread_id="t")
+        assert checkpoint.next_node == "recon" and checkpoint.to_state()["epoch"] == 1
+        ref_message = next(m for m in messages if "[历史摘要引用]" in m.content)
+        ref = json.loads(ref_message.content.splitlines()[1])
+        return AIMessage(content="need historical detail", tool_calls=[dict(id="lookup", name="read_history", args=ref)])
+    model = Primary([request_history, KeyboardInterrupt()])
+    settings = ContextSettings(50000, 1000, .3)
+    graph = build_graph(persistence=persistence, settings=settings, services=services(model, summarizer))
+    with pytest.raises(KeyboardInterrupt):
+        graph.invoke(state, CONFIG)
+    view = loader.load_latest(thread_id="t")
+    saved = view.to_state()
+    assert view.next_node == "recon"
+    # 召回大段原文后再次达到触发线，可产生下一版合法摘要。
+    assert saved["epoch"] >= 1 and summarizer.calls == saved["epoch"]
+    assert [m.id for m in saved["messages"][:2]] == ["sys", "task"]
+    assert any(isinstance(m, ToolMessage) and m.additional_kwargs.get("history_reference") for m in saved["messages"])
+    assert "old" not in [m.id for m in saved["messages"]]
+    raw_event = events.get_event(saved["summary_ref"]["archive_event_id"])
+    assert "ARCHIVED_BODY_" not in json.dumps(events.load_content(raw_event))
+    assert model.bindings[0][1]["max_tokens"] == settings.output_reserve
+    # 使用真实恢复入口继续，先走预算边界，再进入尚未完成的模型调用。
+    calls_before_resume = summarizer.calls
+    def resumed_first(messages):
+        assert summarizer.calls == calls_before_resume
+        assert loader.load_latest(thread_id="t").to_state()["summary_ref"] == saved["summary_ref"]
+        return AIMessage(content="done")
+    primary = Primary([resumed_first, AIMessage(content='{"plan":"local"}'), AIMessage(content="flag{local_test_done}")])
+    observed = []
+    def factory(entry):
+        observed.append(entry)
+        return build_graph(persistence=persistence, entry_node=entry, settings=settings,
+                           services=services(primary, summarizer))
+    result = resume_thread(thread_id="t", loader=loader, graph_factory=factory)
+    assert observed == ["recon"]
+    assert result["success"] is True
+    assert result["epoch"] == summarizer.calls
+    assert _ContextCompressor(events, summarizer).read_summary(
+        thread_id="t", reference=_reference(saved["summary_ref"]),
+    ).content
+    assert loader.load_latest(thread_id="t").next_node is None
+
+
+def test_analysis_stage_can_recall_then_finish_plan_without_idempotency_collision(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    state = initial()
+    result = _ContextCompressor(events, Summarizer()).prepare(thread_id="t", state=state)
+    state = apply(state, result.as_update(state))
+    request = AIMessage(content="lookup", tool_calls=[dict(id="lookup", name="read_history", args=state["summary_ref"])])
+    model = Primary([request, request.model_copy(update={"tool_calls": [dict(id="lookup-again", name="read_history", args=state["summary_ref"])]}),
+                     AIMessage(content='{"plan":"done"}'), AIMessage(content="flag{local_test_done}")])
+    graph = build_graph(persistence=persistence, entry_node="analyze", settings=ContextSettings(100000, 1000), services=services(model))
+    result = graph.invoke(state, CONFIG)
+    assert result["success"] is True and result["attack_plan"]
+    assert len(model.calls) == 4
+    assert all(messages[:2] == state["messages"][:2] for messages in model.calls)
+
+
+def test_production_overflow_never_calls_primary_and_resume_rechecks_budget(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    state = initial(long=True)
+    state["messages"][-1].content = "recent" * 3000
+    primary, summarizer = Primary([]), Summarizer()
+    def factory(entry):
+        return build_graph(persistence=persistence, entry_node=entry, settings=ContextSettings(7000, 1000),
+                           services=services(primary, summarizer))
+    with pytest.raises(ContextBudgetExceeded):
+        factory("recon").invoke(state, CONFIG)
+    assert primary.calls == [] and loader.load_latest(thread_id="t").next_node == "context_recon"
+    with pytest.raises(ContextBudgetExceeded):
+        resume_thread(thread_id="t", loader=loader, graph_factory=factory)
+    assert primary.calls == []
+
+
+def test_failed_compression_below_budget_continues_all_primary_stages(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    state = initial()
+    summarizer = Summarizer(error=RuntimeError("test unavailable"))
+    def first(messages):
+        saved = loader.load_latest(thread_id="t").to_state()
+        assert saved["context_control"]["failure_reason"] == "model_failed"
+        assert saved["messages"] == state["messages"]
+        return AIMessage(content="done")
+    primary = Primary([first, AIMessage(content='{"plan":"local"}'), AIMessage(content="flag{local_test_done}")])
+    result = build_graph(
+        persistence=persistence, settings=ContextSettings(100000, 1000, .001),
+        services=services(primary, summarizer),
+    ).invoke(state, CONFIG)
+    assert result["success"] is True and len(primary.calls) == 3 and summarizer.calls == 1
+    assert all("read_history" in [t.name for t in tools] for tools, _ in primary.bindings)
+    assert result["epoch"] == 0
+
+
+def test_oversized_recall_is_saved_before_stop_and_not_sent_to_primary(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    def lookup(messages):
+        ref_message = next(m for m in messages if "[历史摘要引用]" in m.content)
+        ref = json.loads(ref_message.content.splitlines()[1])
+        return AIMessage(content="read", tool_calls=[dict(id="large-read", name="read_history", args=ref)])
+    primary, summarizer = Primary([lookup]), Summarizer()
+    graph = build_graph(
+        persistence=persistence, settings=ContextSettings(10000, 1000),
+        services=services(primary, summarizer),
+    )
+    with pytest.raises(ContextBudgetExceeded):
+        graph.invoke(initial(long=True), CONFIG)
+    saved = loader.load_latest(thread_id="t")
+    assert saved.next_node == "context_recon" and len(primary.calls) == 1
+    recalled = saved.to_state()["messages"][-1]
+    assert isinstance(recalled, ToolMessage) and "ARCHIVED_BODY_" in recalled.content
+    assert recalled.additional_kwargs["history_reference"]
+    # 当前恢复点仅存引用描述符，恢复后仍能读取完整资料。
+    raw_window = ContextSnapshotStore(events.blob_store).load_with_refs(content_ref=saved.context_ref)
+    assert raw_window[-1][0].content == ""
+
+
+def test_missing_configuration_rejected_before_default_services_initialize(tmp_path, monkeypatch):
+    from web_agent import graph as workflow
+    from web_agent import main as cli
+    _, persistence, _ = runtime(tmp_path)
+    monkeypatch.delenv("CONTEXT_WINDOW", raising=False)
+    monkeypatch.delenv("CONTEXT_OUTPUT_RESERVE", raising=False)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("must not initialize services")
+    monkeypatch.setattr(workflow, "_load_services", forbidden)
+    # 禁止读取本机 dotenv 值，使缺失配置分支可重复验证。
+    import dotenv
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda: None)
+    with pytest.raises(ValueError, match="CONTEXT_WINDOW"):
+        cli._build_graph(persistence=persistence, entry_node="recon")
+
+
+def test_cli_reports_budget_stop_after_snapshot_saved(tmp_path, monkeypatch, capsys):
+    from web_agent import main as cli
+    def factory(*, persistence, entry_node):
+        graph = build_graph(
+            persistence=persistence, entry_node=entry_node,
+            settings=ContextSettings(6000, 1000), services=services(Primary([])),
+        )
+        return graph
+    monkeypatch.setattr(cli, "_build_graph", factory)
+    monkeypatch.setattr(cli, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="t")))
+    # 过长初始题目不能被摘要替换，必须保存后停止。
+    code = cli.main(["x" * 8000, "--tip", ""], runtime_directory=tmp_path)
+    assert code == 1
+    assert "快照已保存" in capsys.readouterr().err
+    _, _, loader = runtime(tmp_path)
+    view = loader.load_latest(thread_id="t")
+    assert view.next_node == "context_recon"
+    assert "x" * 8000 in view.to_state()["messages"][1].content

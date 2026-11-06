@@ -16,6 +16,7 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
 
     "summary",
     "summary_ref",
+    "context_control",
     "epoch",
 
     "facts",

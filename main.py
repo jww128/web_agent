@@ -27,6 +27,7 @@ DEFAULT_RUNTIME_DIRECTORY = Path(__file__).resolve().parents[1] / ".runtime"
 # 节点注册仍由 graph.py 负责，测试会检查两处名称保持一致。
 _ENTRY_NODES = frozenset(
     {"recon", "recon_tool", "analyze", "exploit", "exploit_tool", "verify", "retry"}
+    | {"context_recon", "context_analyze", "context_exploit", "analyze_tool"}
 )
 
 SYSTEM_PROMPT = """
@@ -79,9 +80,11 @@ def _build_graph(
     from dotenv import load_dotenv
 
     load_dotenv()
+    from web_agent.context_runtime import ContextSettings
+    settings = ContextSettings.from_environment()
     from web_agent.graph import build_graph
 
-    return build_graph(persistence=persistence, entry_node=entry_node)
+    return build_graph(persistence=persistence, entry_node=entry_node, settings=settings)
 
 
 def _make_initial_state(*, thread_id: str, target: str, tip: str) -> State:

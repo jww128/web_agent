@@ -1,5 +1,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
+import hashlib
+import json
 from typing import Any,Mapping
 from langchain_core.messages import BaseMessage,RemoveMessage
 from web_agent.event_recorder import EventRecorder
@@ -122,13 +124,20 @@ class NodeOutputRecorder:
         recon_iteration=state.get("recon_iteration",0)
         exploit_iteration=state.get("exploit_iteration",0)
         epoch=state.get("epoch",0)
-        return (
+        key = (
             f"node:{node_name}"
             f":tier-{tier}"
             f":recon-{recon_iteration}"
             f":exploit-{exploit_iteration}"
             f":epoch-{epoch}"
         )
+        if state.get("context_control"):
+            # 同一业务计数下，调用前节点也可能合法执行多次（如历史回查循环）。
+            digest = hashlib.sha256(json.dumps(
+                state["context_control"], sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+            key += f":context-{digest}"
+        return key
 
     def normalize_update(
             self,

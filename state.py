@@ -254,6 +254,7 @@ class State(TypedDict, total=False):
     # 当前摘要正文供上下文组装使用；引用指向不可变摘要版本。
     summary: str
     summary_ref: dict[str, str] | None
+    context_control: dict
 
     # 上下文重建次数。
     epoch: int
@@ -333,6 +334,7 @@ def make_initial_state(
         "messages": messages,
         "summary": "",
         "summary_ref": None,
+        "context_control": {},
         "epoch": 0,
 
         "facts": {},
