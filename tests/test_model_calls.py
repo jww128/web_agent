@@ -70,6 +70,34 @@ def test_same_request_has_same_hash_but_separate_attempts(tmp_path):
     assert rows[0]["request_ref"] == rows[1]["request_ref"]
 
 
+def test_calibrated_count_does_not_reduce_fee_reservation(tmp_path):
+    events = store(tmp_path)
+    budget = ApiBudget(events, "t")
+    invoke(ModelCallRecorder(events), budget=budget, estimated_input=1, input_count_method="deepseek-v41-text")
+    row = call_records(events, "t")[0]
+    assert row["estimated_input"] == 1
+    assert row["input_count_method"] == "deepseek-v41-text"
+    assert Decimal(row["budget"]["reserved_cny"]) > budget.prices.cost(1, 100)
+
+
+def test_scope_caps_apply_after_reopening_the_shared_ledger(tmp_path):
+    events = store(tmp_path)
+    observer = ModelCallRecorder(events)
+    invoke(observer, budget=ApiBudget(events, "t"))
+    scoped = ApiBudget(events, "t", scope="phase", scope_limit_cny="0.50", scope_max_calls=1)
+    invoke(observer, answer(inputs=1, outputs=1, cache=0), budget=scoped)
+    reopened = store(tmp_path)
+    assert ApiBudget(reopened, "t").ledger()[1] == 2
+    cap = ApiBudget(reopened, "t", scope="phase", scope_limit_cny="0.50", scope_max_calls=1)
+    with pytest.raises(ApiBudgetExceeded, match="验收子预算"):
+        invoke(ModelCallRecorder(reopened), budget=cap)
+    reserved, _ = cap.ledger(scope="phase", reserved_only=True)
+    fee_cap = ApiBudget(reopened, "t", scope="phase", scope_limit_cny=str(reserved * Decimal("1.5")), scope_max_calls=8)
+    with pytest.raises(ApiBudgetExceeded, match="验收子预算"):
+        invoke(ModelCallRecorder(reopened), budget=fee_cap)
+    assert len(call_records(reopened, "t")) == 2
+
+
 def test_failed_attempt_keeps_reservation_and_hides_exception_text(tmp_path):
     events = store(tmp_path)
     budget = ApiBudget(events, "t")

@@ -18,6 +18,7 @@ from web_agent._context_compression import _ContextCompressor
 from web_agent._history_archive import _HistoryReference
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.context import _plan_message_partition
+from web_agent.input_count import COUNT_METHOD
 from web_agent.node_wrappers import _get_thread_id
 from web_agent.node_persistence import NodePersistence, fixed_next_node
 
@@ -77,6 +78,29 @@ def estimate_input(messages, tools=(), extra=None):
     return len(raw.encode("utf-8")) + 32 * len(messages) + 64
 
 
+@dataclass(frozen=True, slots=True)
+class InputCount:
+    tokens: int
+    guard_tokens: int
+    method: str
+    fallback_reason: str | None = None
+
+
+def count_for_window(messages, tools=(), extra=None, *, counter=None) -> InputCount:
+    reason = "counter_unavailable"
+    if counter is not None:
+        try:
+            tokens = counter(messages)
+            if type(tokens) is not int or tokens <= 0:
+                raise ValueError("无效的 token 计数")
+            # 回放的最大低估为 56 token。固定余量覆盖协议差异，比例余量覆盖长文本。
+            return InputCount(tokens, math.ceil(tokens * 1.02) + 128, COUNT_METHOD)
+        except (OSError, ImportError, ValueError, TypeError, RuntimeError, AssertionError, KeyError, NotImplementedError) as exc:
+            reason = type(exc).__name__
+    tokens = estimate_input(messages, tools, extra)
+    return InputCount(tokens, tokens, "utf8-bytes", reason)
+
+
 def make_history_tool(events):
     codec = _HistoryMessageCodec(events)
 
@@ -106,7 +130,7 @@ class ContextBudgetExceeded(RuntimeError):
 
 
 class ContextBoundary:
-    def __init__(self, *, settings: ContextSettings, persistence: NodePersistence, summarizer, request_builder, tools, stage, extra=None):
+    def __init__(self, *, settings: ContextSettings, persistence: NodePersistence, summarizer, request_builder, tools, stage, extra=None, counter=None):
         self.settings = settings
         self.persistence = persistence
         self.compressor = _ContextCompressor(persistence.checkpoint_store.event_store, summarizer)
@@ -114,13 +138,17 @@ class ContextBoundary:
         self.tools = tools
         self.stage = stage
         self.extra = extra
+        self.counter = counter
         self.node_name = f"context_{stage}"
         # 配置变化是新的检查操作，不能与旧预算下的停止快照争用同一个幂等键。
-        policy = json.dumps(asdict(settings), sort_keys=True, separators=(",", ":"))
+        policy = json.dumps(
+            {**asdict(settings), "input_count_policy": "v2", "local_counter": counter is not None},
+            sort_keys=True, separators=(",", ":"),
+        )
         self.commit_name = self.node_name + ":policy-" + hashlib.sha256(policy.encode("utf-8")).hexdigest()
 
     def estimate(self, state):
-        return estimate_input(self.request_builder(state), self.tools, self.extra)
+        return count_for_window(self.request_builder(state), self.tools, self.extra, counter=self.counter)
 
     def invoke(self, state, config: RunnableConfig):
         messages = state["messages"]
@@ -146,24 +174,29 @@ class ContextBoundary:
             "failed_at_count": failed_at, "failure_reason": old.get("failure_reason"),
             "stage": self.stage, "stop_reason": None,
         }
-        size = self.estimate(state)
+        measurement = self.estimate(state)
         update = {}
         eligible = failed_at is None or count - failed_at >= self.settings.retry_messages
-        if size >= math.ceil(self.settings.input_budget * self.settings.trigger_ratio) and eligible:
+        trigger = math.ceil(self.settings.input_budget * self.settings.trigger_ratio)
+        if eligible and (measurement.tokens >= trigger or measurement.guard_tokens > self.settings.input_budget):
             result = self.compressor.prepare(thread_id=_get_thread_id(config), state=state)
             update = result.as_update(state)
             if result.status == "failed":
                 control.update(failed_at_count=count, failure_reason=result.reason)
             elif result.status == "ready":
                 control.update(failed_at_count=None, failure_reason=None)
-        candidate = {**state, **update}
-        candidate["messages"] = add_messages(messages, update.get("messages", []))
-        size = self.estimate(candidate)
-        control["estimated_input"] = size
+        if update:
+            candidate = {**state, **update}
+            candidate["messages"] = add_messages(messages, update.get("messages", []))
+            measurement = self.estimate(candidate)
+        control["estimated_input"] = measurement.tokens
+        control["input_guard_tokens"] = measurement.guard_tokens
+        control["input_count_method"] = measurement.method
+        control["input_count_fallback_reason"] = measurement.fallback_reason
         control["input_budget"] = self.settings.input_budget
-        if size > self.settings.input_budget:
+        if measurement.guard_tokens > self.settings.input_budget:
             control["stop_reason"] = (
-                f"上下文估算输入 {size} 超过可用预算 {self.settings.input_budget}"
+                f"上下文保护计数 {measurement.guard_tokens} 超过可用预算 {self.settings.input_budget}"
                 + (f"；压缩失败：{control['failure_reason']}" if control["failure_reason"] else "")
             )
         update["context_control"] = control
@@ -178,12 +211,14 @@ class ContextBoundary:
 
     def check_actual_request(self, state, config, messages):
         """最后一道检查覆盖调用前动态附加的资料；不会再次调用压缩器。"""
-        size = estimate_input(messages, self.tools, self.extra)
-        if size <= self.settings.input_budget:
-            return
-        reason = f"实际待发送上下文估算输入 {size} 超过可用预算 {self.settings.input_budget}"
+        measurement = count_for_window(messages, self.tools, self.extra, counter=self.counter)
+        if measurement.guard_tokens <= self.settings.input_budget:
+            return measurement
+        reason = f"实际待发送上下文保护计数 {measurement.guard_tokens} 超过可用预算 {self.settings.input_budget}"
         control = {**state.get("context_control", {}), "stop_reason": reason,
-                   "estimated_input": size, "input_budget": self.settings.input_budget}
+                   "estimated_input": measurement.tokens, "input_guard_tokens": measurement.guard_tokens,
+                   "input_count_method": measurement.method, "input_count_fallback_reason": measurement.fallback_reason,
+                   "input_budget": self.settings.input_budget}
         self.persistence.commit(
             thread_id=_get_thread_id(config), node_name=f"{self.commit_name}_overflow",
             state_before=state, update={"context_control": control},

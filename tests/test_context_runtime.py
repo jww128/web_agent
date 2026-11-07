@@ -103,10 +103,10 @@ def apply(state, update):
     return {**state, **update, "messages": add_messages(state["messages"], update.get("messages", []))}
 
 
-def boundary(persistence, model, settings):
+def boundary(persistence, model, settings, *, counter=None):
     return ContextBoundary(
         settings=settings, persistence=persistence, summarizer=model,
-        request_builder=build_context, tools=[], stage="recon",
+        request_builder=build_context, tools=[], stage="recon", counter=counter,
     )
 
 
@@ -135,6 +135,59 @@ def test_estimator_includes_schema_and_non_ascii_without_truncating():
     before = message_to_dict(message)
     assert estimate_input([message], [local]) > estimate_input([message]) >= len(message.content.encode("utf-8"))
     assert message_to_dict(message) == before
+
+
+def test_calibrated_count_avoids_early_compression_and_keeps_window_guard(tmp_path):
+    _, persistence, loader = runtime(tmp_path)
+    state, model = initial(long=True), Summarizer()
+    node = boundary(
+        persistence, model, ContextSettings(1000, 100),
+        counter=lambda messages: 800 if messages[-1].content == "extra data" else 400,
+    )
+    assert estimate_input(build_context(state)) > node.settings.input_budget
+    update = node.invoke(state, CONFIG)
+    assert model.calls == 0 and update["context_control"]["estimated_input"] == 400
+    assert update["context_control"]["input_count_method"] == "deepseek-v41-text"
+    state = apply(state, update)
+    with pytest.raises(ContextBudgetExceeded):
+        node.check_actual_request(state, CONFIG, [*build_context(state), HumanMessage(content="extra data")])
+    saved = loader.load_latest(thread_id="t")
+    assert saved.next_node == "context_recon"
+    assert saved.to_state()["context_control"]["estimated_input"] == 800
+    assert saved.to_state()["context_control"]["input_guard_tokens"] > node.settings.input_budget
+
+
+def test_counter_error_uses_original_protection(tmp_path):
+    _, persistence, loader = runtime(tmp_path)
+    def unavailable(messages):
+        raise ValueError("unsupported input")
+    node = boundary(persistence, Summarizer(error=RuntimeError("unavailable")),
+                    ContextSettings(1000, 100), counter=unavailable)
+    with pytest.raises(ContextBudgetExceeded):
+        node.invoke(initial(long=True), CONFIG)
+    control = loader.load_latest(thread_id="t").to_state()["context_control"]
+    assert control["input_count_method"] == "utf8-bytes"
+    assert control["input_count_fallback_reason"] == "ValueError"
+
+
+def test_counter_reads_bound_sdk_tools_and_thinking_options(tmp_path, monkeypatch):
+    from langchain_deepseek import ChatDeepSeek
+    from web_agent import input_count
+
+    events, _, _ = runtime(tmp_path)
+    recorded = []
+    def count(payload):
+        recorded.append(payload)
+        return 40
+    monkeypatch.setattr(input_count, "load_deepseek_counter", lambda: count)
+    model = ChatDeepSeek(model="deepseek-flash", api_key="offline-placeholder",
+                         base_url="https://api.deepseek.com")
+    bound = model.bind_tools([make_history_tool(events)]).bind(extra_body={"thinking": {"type": "disabled"}})
+    counter = input_count.model_input_counter(bound)
+    assert counter([HumanMessage(content="当前备注")]) == 40
+    assert recorded[0]["messages"] == [{"role": "user", "content": "当前备注"}]
+    assert recorded[0]["tools"][0]["function"]["name"] == "read_history"
+    assert recorded[0]["extra_body"]["thinking"]["type"] == "disabled"
 
 
 def test_boundary_rejects_incomplete_tool_group_before_summary_or_checkpoint(tmp_path):

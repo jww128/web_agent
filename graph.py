@@ -17,6 +17,7 @@ from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
 from web_agent.node_persistence import NodePersistence,fixed_next_node
 from web_agent.execution import compile_from_entry
 from web_agent.model_calls import ModelCallRecorder
+from web_agent.input_count import model_input_counter
 
 RECON_TIER=4
 EXPLOIT_TIER=4
@@ -241,19 +242,20 @@ def build_graph(
         "exploit": build_context,
     }
     tool_sets = {"recon": recon_tools, "analyze": analyze_tools, "exploit": exploit_tools}
-    boundaries = {
-        stage: ContextBoundary(
-            settings=settings, persistence=persistence, summarizer=services.summarizer,
-            request_builder=requests[stage], tools=tool_sets[stage], stage=stage,
-            extra={"response_format": {"type": "json_object"}} if stage == "analyze" else None,
-        ) for stage in requests
-    }
     models = {
         stage: services.model.bind_tools(
             tool_sets[stage], max_tokens=settings.output_reserve,
         # JSON 模式通过 extra_body 发送，避免 SDK parse 路径要求普通工具 strict=True。
         ).bind(**({"extra_body": {"response_format": {"type": "json_object"}}} if stage == "analyze" else {}))
         for stage in requests
+    }
+    boundaries = {
+        stage: ContextBoundary(
+            settings=settings, persistence=persistence, summarizer=services.summarizer,
+            request_builder=requests[stage], tools=tool_sets[stage], stage=stage,
+            extra={"response_format": {"type": "json_object"}} if stage == "analyze" else None,
+            counter=model_input_counter(models[stage]),
+        ) for stage in requests
     }
 
     def analysis_next(state):
@@ -272,7 +274,7 @@ def build_graph(
         def invoke(state: State, config: RunnableConfig):
             class CheckedModel:
                 def invoke(self, messages):
-                    boundaries[stage].check_actual_request(state, config, messages)
+                    measurement = boundaries[stage].check_actual_request(state, config, messages)
                     return observer.invoke(
                         call=lambda: models[stage].invoke(messages, config=config),
                         messages=messages, thread_id=config["configurable"]["thread_id"],
@@ -281,6 +283,8 @@ def build_graph(
                         model_name=getattr(services.model, "model_name", None),
                         max_output=settings.output_reserve, tools=tool_sets[stage],
                         extra=boundaries[stage].extra,
+                        estimated_input=measurement.tokens,
+                        input_count_method=measurement.method,
                         prefix_length=len(build_context(state)) - len(state["messages"]) + 2,
                     )
 
