@@ -38,6 +38,8 @@ class EventType(StrEnum):
 
     MESSAGE_SNAPSHOT="message_snapshot"
     MESSAGE_ARCHIVE="message_archive"
+    MODEL_CALL_STARTED="model_call_started"
+    MODEL_CALL_FINISHED="model_call_finished"
 
 @dataclass(frozen=True,slots=True)#frozen表示对象创建后是否运行修改对象
 class EventRecord:

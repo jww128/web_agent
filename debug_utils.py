@@ -1,32 +1,27 @@
 """运行时观测工具：token 累计统计 + 模型/工具调用日志。个人调试用。"""
-# 单次进程运行的累计器（跨节点共享）
-TOTALS={"calls":0,"input":0,"output":0,"reasoning":0}
+from web_agent.model_calls import normalize_usage
+
+# 仅用于控制台展示的进程累计；任务级持久化以 ModelCallRecorder 为准。
+TOTALS={"calls":0,"input":0,"output":0,"reasoning":0,"unknown_input":0,"unknown_output":0}
 
 def _meta(result)->dict:
     """安全取 usage_metadata，避免拿到 None 时报错。"""
     return getattr(result,"usage_metadata",None) or {}
 
-def log_model_call(tag:str,result)->int:
+def log_model_call(tag:str,result)->int | None:
     """每次模型调用后调用：打印本次 + 累计 token（含推理 token）。"""
-    m=_meta(result)
-    inp=m.get("input_tokens",0)
-    out=m.get("output_tokens",0)
-    det = m.get("input_token_details") or {}
-    cache_read = det.get("cache_read", 0)
-    cache_cre = det.get("cache_creation", 0)
-    miss = max(0, inp - cache_read - cache_cre)
-    hit_rate = (cache_read + cache_cre) / inp if inp else 0
-    reason=(m.get("output_token_details") or {}).get("reasoning",0)
+    m=normalize_usage(result)
+    inp, out, reason = m["input_tokens"], m["output_tokens"], m["reasoning_tokens"]
     TOTALS["calls"]+=1
-    TOTALS["input"]+=inp
-    TOTALS["output"]+=out
-    TOTALS["reasoning"]+=reason
-    print(f"[{tag}] in={inp} out={out} (推理{reason}) | "
-          f"累计 {TOTALS['calls']}次 in={TOTALS['input']:,} out={TOTALS['output']:,} "
-          f"合计={TOTALS['input'] + TOTALS['output']:,}")
-    print(f"[{tag}] in={inp} (read={cache_read} cre={cache_cre} miss={miss} 缓存相关={hit_rate:.0%})")
-    cost = cache_read * 1 + cache_cre * 5 + miss * 30 + out * 30
-    print(f"          相对成本≈{cost:,}")
+    TOTALS["input"]+=inp if inp is not None else 0
+    TOTALS["output"]+=out if out is not None else 0
+    TOTALS["reasoning"]+=reason if reason is not None else 0
+    TOTALS["unknown_input"]+=int(inp is None)
+    TOTALS["unknown_output"]+=int(out is None)
+    show=lambda value: "未知" if value is None else str(value)
+    rate="未知" if m["cache_hit_rate"] is None else f"{m['cache_hit_rate']:.1%}"
+    print(f"[{tag}] in={show(inp)} out={show(out)} 推理={show(reason)} "
+          f"cache_read={show(m['cache_read'])} cache_creation={show(m['cache_creation'])} 读取命中率={rate}")
     return inp
 
 def log_tool_call(result)->None:
@@ -48,4 +43,5 @@ def report()->None:
     print(f"  input  : {t['input']:,}")
     print(f"  output : {t['output']:,} (其中推理 {t['reasoning']:,})")
     print(f"  合计   : {t['input'] + t['output']:,}")
+    print(f"  未知用量调用: input={t['unknown_input']} output={t['unknown_output']}")
     print("=" * 56)

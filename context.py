@@ -19,6 +19,7 @@ from langchain_core.messages import (
 from langgraph.graph.message import RemoveMessage
 
 KEEP=12
+SUMMARY_FIELDS = ("target_info", "attempts", "leads", "knowledge")
 
 @dataclass(frozen=True, slots=True)
 class _MessagePartition:
@@ -143,19 +144,30 @@ def build_context(state)->list:
     """
     msgs=state["messages"]
     ctx=list(msgs[:2])
-    s=_parse_summary(state.get("summary",""))
-    if s.get("target_info"):
-        ctx.append(SystemMessage(content=f"[目标画像]\n{s['target_info']}"))
-    if s.get("attempts"):
-        ctx.append(SystemMessage(content=f"[已尝试]\n{s['attempts']}"))
-    if s.get("leads"):
-        ctx.append(SystemMessage(content=f"[待办线索]\n{s['leads']}"))
-    if s.get("knowledge"):
-        ctx.append(SystemMessage(content=f"[知识沉淀]\n{s['knowledge']}"))
-    if state.get("summary_ref"):
-        ctx.append(SystemMessage(content="[历史摘要引用]\n" + json.dumps(
-            state["summary_ref"], ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-        ) + "\n需要历史细节时可使用 read_history；更深层资料按需回查。"))
+    summary = _parse_summary(state.get("summary", ""))
+    body = {
+        field: summary[field]
+        for field in SUMMARY_FIELDS
+        if isinstance(summary.get(field), str)
+    }
+    if any(value.strip() for value in body.values()):
+        # 正文中的换行由 JSON 转义，索引标签只由组装器生成。
+        ctx.append(SystemMessage(content="[历史摘要正文]\n" + json.dumps(
+            body, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )))
+    summary_ref = state.get("summary_ref")
+    if summary_ref is not None:
+        # 历史归档依赖本模块的划分器，延迟导入其引用校验。
+        from web_agent._history_archive import _reference
+
+        try:
+            reference = _reference(summary_ref)
+        except ValueError:
+            reference = None
+        if reference is not None:
+            ctx.append(SystemMessage(content="[历史摘要引用]\n" + json.dumps(
+                reference.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            )))
     ctx.extend(msgs[2:])
     return ctx
 

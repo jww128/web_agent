@@ -16,6 +16,7 @@ from web_agent.context_runtime import ContextBoundary, ContextSettings, make_his
 from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
 from web_agent.node_persistence import NodePersistence,fixed_next_node
 from web_agent.execution import compile_from_entry
+from web_agent.model_calls import ModelCallRecorder
 
 RECON_TIER=4
 EXPLOIT_TIER=4
@@ -35,8 +36,8 @@ def _load_services(settings):
     from web_agent.tools.sqlmap_scan import sqlmap_scan
     from web_agent.tools.knowledge_tool import knowledge_retrieve
     return SimpleNamespace(
-        model=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve),
-        summarizer=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve),
+        model=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
+        summarizer=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
         knowledge=KnowledgeStore(),
         recon_tools=[http_request,dirsearch_scan,browser,port_scan],
         exploit_tools=[raw_http_request,http_request,source_reader,run_python_in_docker,browser,sqlmap_scan,knowledge_retrieve],
@@ -229,6 +230,7 @@ def build_graph(
     settings = settings or ContextSettings.from_environment()
     services = services or _load_services(settings)
     builder=StateGraph(State)
+    observer = ModelCallRecorder(persistence.checkpoint_store.event_store)
     history_tool = make_history_tool(persistence.checkpoint_store.event_store)
     recon_tools = [*services.recon_tools, history_tool]
     exploit_tools = [*services.exploit_tools, history_tool]
@@ -249,8 +251,9 @@ def build_graph(
     models = {
         stage: services.model.bind_tools(
             tool_sets[stage], max_tokens=settings.output_reserve,
-            **({"response_format": {"type": "json_object"}} if stage == "analyze" else {}),
-        ) for stage in requests
+        # JSON 模式通过 extra_body 发送，避免 SDK parse 路径要求普通工具 strict=True。
+        ).bind(**({"extra_body": {"response_format": {"type": "json_object"}}} if stage == "analyze" else {}))
+        for stage in requests
     }
 
     def analysis_next(state):
@@ -270,7 +273,16 @@ def build_graph(
             class CheckedModel:
                 def invoke(self, messages):
                     boundaries[stage].check_actual_request(state, config, messages)
-                    return models[stage].invoke(messages, config=config)
+                    return observer.invoke(
+                        call=lambda: models[stage].invoke(messages, config=config),
+                        messages=messages, thread_id=config["configurable"]["thread_id"],
+                        role="primary", stage=stage, epoch=state.get("epoch", 0),
+                        summary_ref=state.get("summary_ref"),
+                        model_name=getattr(services.model, "model_name", None),
+                        max_output=settings.output_reserve, tools=tool_sets[stage],
+                        extra=boundaries[stage].extra,
+                        prefix_length=len(build_context(state)) - len(state["messages"]) + 2,
+                    )
 
             update = function(state, model=CheckedModel())
             return persistence.commit(

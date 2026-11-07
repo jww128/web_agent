@@ -1,0 +1,214 @@
+"""主副模型逐次调用观测；可选的单任务、串行人民币验收预算。
+
+调用前发布 started，调用后发布 finished。没有 finished 的请求仍占用全额预留，
+因此中断、网络错误及恢复不会把已经发起的请求误当成免费。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+import uuid
+from dataclasses import dataclass
+from decimal import Decimal
+
+from langchain_core.messages import BaseMessage, message_to_dict
+
+from web_agent._history_codec import _HistoryMessageCodec
+from web_agent.event_store import EventStore, EventType
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def digest(value):
+    return hashlib.sha256(encode(value).encode("utf-8")).hexdigest()
+
+
+def _number(*values):
+    return next((v for v in values if type(v) is int and v >= 0), None)
+
+
+def normalize_usage(response):
+    """缺失与零不同；提供商原始缓存字段优先于 SDK 标准化缓存字段。"""
+    usage = getattr(response, "usage_metadata", None) or {}
+    metadata = getattr(response, "response_metadata", None) or {}
+    raw = metadata.get("token_usage") or metadata.get("usage") or {}
+    inputs = usage.get("input_token_details") or {}
+    outputs = usage.get("output_token_details") or {}
+    raw_inputs = raw.get("prompt_tokens_details") or {}
+    raw_outputs = raw.get("completion_tokens_details") or {}
+    result = {
+        "input_tokens": _number(usage.get("input_tokens"), raw.get("prompt_tokens")),
+        "output_tokens": _number(usage.get("output_tokens"), raw.get("completion_tokens")),
+        "cache_read": _number(raw.get("prompt_cache_hit_tokens"), inputs.get("cache_read"), raw_inputs.get("cached_tokens")),
+        "cache_creation": _number(inputs.get("cache_creation"), raw.get("cache_creation_input_tokens")),
+        "reasoning_tokens": _number(outputs.get("reasoning"), raw_outputs.get("reasoning_tokens")),
+    }
+    if result["input_tokens"] is not None and result["cache_read"] is not None:
+        if result["cache_read"] > result["input_tokens"]:
+            result["cache_read"] = None
+    result["cache_hit_rate"] = (
+        result["cache_read"] / result["input_tokens"]
+        if result["input_tokens"] and result["cache_read"] is not None else None
+    )
+    return result
+
+
+class ApiBudgetExceeded(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class FlashPeakPrices:
+    """2026-11-06 官方人民币峰价，单位：元/百万 token。
+
+    https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+    使用峰价得出费用上界，不冒充账户实际账单。
+    """
+    input_miss: Decimal = Decimal("2")
+    input_hit: Decimal = Decimal("0.04")
+    output: Decimal = Decimal("8")
+
+    def cost(self, inputs, outputs, hits=0):
+        return (Decimal(inputs - hits) * self.input_miss + Decimal(hits) * self.input_hit + Decimal(outputs) * self.output) / Decimal(1000000)
+
+
+class ApiBudget:
+    def __init__(self, events: EventStore, thread_id: str, *, limit_cny="9", max_calls=30):
+        self.events, self.thread_id = events, thread_id
+        self.limit = Decimal(limit_cny)
+        if not self.limit.is_finite() or not 0 < self.limit <= 9:
+            raise ValueError("验收预算阈值必须在 0 与 9 元之间")
+        if type(max_calls) is not int or max_calls < 1:
+            raise ValueError("max_calls must be positive")
+        self.max_calls = max_calls
+        self.prices = FlashPeakPrices()
+
+    def ledger(self):
+        started, finished = {}, {}
+        for event in self.events.iter_events(self.thread_id):
+            if event.event_type == EventType.MODEL_CALL_STARTED:
+                row = self.events.load_content(event)
+                if row.get("budget") is not None:
+                    started[row["call_id"]] = Decimal(row["budget"]["reserved_cny"])
+            elif event.event_type == EventType.MODEL_CALL_FINISHED:
+                row = self.events.load_content(event)
+                if row.get("charged_upper_cny") is not None:
+                    finished[row["call_id"]] = Decimal(row["charged_upper_cny"])
+        spent = sum((finished.get(key, reserved) for key, reserved in started.items()), Decimal(0))
+        return spent, len(started)
+
+    def reserve(self, *, thread_id, model_name, estimated_input, max_output):
+        if thread_id != self.thread_id or model_name != "deepseek-flash":
+            raise ValueError("验收预算只适用于同一任务的 deepseek-flash 串行调用")
+        if type(max_output) is not int or max_output < 1:
+            raise ValueError("预算调用必须显式设置输出上限")
+        if type(estimated_input) is not int or estimated_input < 0:
+            raise ValueError("estimated_input must be non-negative")
+        spent, count = self.ledger()
+        reserved = self.prices.cost(estimated_input, max_output)
+        if count >= self.max_calls or spent + reserved > self.limit:
+            raise ApiBudgetExceeded(f"验收预算停止：已占用 {spent} 元，下一请求预留 {reserved} 元，阈值 {self.limit} 元，调用 {count}/{self.max_calls}")
+        return {"reserved_cny": str(reserved), "limit_cny": str(self.limit),
+                "pricing": "deepseek-flash-peak-cny-2026-11-06"}
+
+
+class ModelCallRecorder:
+    def __init__(self, events: EventStore):
+        self.events = events
+        self.codec = _HistoryMessageCodec(events)
+
+    def invoke(self, *, call, messages, thread_id, role, stage, epoch,
+               summary_ref=None, model_name=None, max_output=None, tools=(), extra=None,
+               prefix_length=2, budget: ApiBudget | None = None, estimated_input=None):
+        # 函数内导入避免 runtime → compressor → recorder 的模块依赖成环。
+        from web_agent.context_runtime import estimate_input
+        from langchain_core.utils.function_calling import convert_to_openai_tool
+
+        estimate = estimate_input(messages, tools, extra) if estimated_input is None else estimated_input
+        reserved = None if budget is None else budget.reserve(
+            thread_id=thread_id, model_name=model_name, estimated_input=estimate, max_output=max_output,
+        )
+        refs = []
+        for message in messages:
+            stored = self.codec.to_storage(thread_id=thread_id, message=message)
+            ref, _ = self.events.blob_store.put_text(encode(message_to_dict(stored)))
+            refs.append(ref)
+        schemas = [convert_to_openai_tool(t) for t in tools]
+        request_ref, _ = self.events.blob_store.put_text(encode({"message_refs": refs, "tools": schemas, "extra": extra}))
+        call_id = uuid.uuid4().hex
+        started = self.events.append(
+            thread_id=thread_id, event_type=EventType.MODEL_CALL_STARTED,
+            dedupe_key=f"model-start:{call_id}", content={
+                "schema_version": 1, "call_id": call_id, "role": role, "stage": stage,
+                "epoch": epoch, "summary_ref": summary_ref, "model_requested": model_name,
+                "estimated_input": estimate, "max_output": max_output,
+                "fixed_prefix_hash": digest([message_to_dict(m) for m in messages[:2]]),
+                "stable_prefix_hash": digest([message_to_dict(m) for m in messages[:prefix_length]]),
+                "request_hash": digest({"messages": [message_to_dict(m) for m in messages], "tools": schemas, "extra": extra}),
+                "tools_hash": digest(schemas), "request_ref": request_ref, "budget": reserved,
+            },
+        )
+        clock = time.perf_counter()
+        try:
+            response = call()
+        except BaseException as exc:
+            try:
+                self.events.append(
+                    thread_id=thread_id, event_type=EventType.MODEL_CALL_FINISHED,
+                    dedupe_key=f"model-finish:{call_id}", content={
+                        "schema_version": 1, "call_id": call_id, "started_event_id": started.event_id,
+                        "status": "cancelled" if not isinstance(exc, Exception) else "failed",
+                        "error_type": type(exc).__name__, "elapsed_ms": (time.perf_counter() - clock) * 1000,
+                        "usage": None, "response_ref": None,
+                        "charged_upper_cny": reserved["reserved_cny"] if reserved else None,
+                    },
+                )
+            except Exception:
+                # 记录失败不能掩盖原来的停止信号；started 已保留全额预算占用。
+                logging.getLogger(__name__).warning("model finish record unavailable: call_id=%s", call_id)
+            raise
+        elapsed = (time.perf_counter() - clock) * 1000
+        if not isinstance(response, BaseMessage):
+            # 不将非标准对象通过 default=str 悄悄写入，started 的预算仍保留。
+            raise TypeError("model response must be BaseMessage")
+        response_ref, _ = self.events.blob_store.put_text(encode(message_to_dict(response)))
+        usage = normalize_usage(response)
+        charged = None
+        if budget is not None:
+            if usage["input_tokens"] is not None and usage["output_tokens"] is not None:
+                charged = budget.prices.cost(usage["input_tokens"], usage["output_tokens"], usage["cache_read"] or 0)
+            else:
+                charged = Decimal(reserved["reserved_cny"])
+        self.events.append(
+            thread_id=thread_id, event_type=EventType.MODEL_CALL_FINISHED,
+            dedupe_key=f"model-finish:{call_id}", content={
+                "schema_version": 1, "call_id": call_id, "started_event_id": started.event_id,
+                "status": "succeeded", "elapsed_ms": elapsed, "response_ref": response_ref,
+                "usage": usage, "model_returned": response.response_metadata.get("model_name"),
+                "input_estimate_error": estimate - usage["input_tokens"] if usage["input_tokens"] is not None else None,
+                "estimate_to_actual_ratio": estimate / usage["input_tokens"] if usage["input_tokens"] else None,
+                "finish_reason": response.response_metadata.get("finish_reason"),
+                "charged_upper_cny": str(charged) if charged is not None else None,
+            },
+        )
+        if budget is not None and budget.ledger()[0] > budget.limit:
+            raise ApiBudgetExceeded("接口实际用量超过预留估算，记录已保存，停止验收")
+        return response
+
+
+def call_records(events, thread_id):
+    """按开始顺序返回请求与结果；未完成、失败也保留在报告中。"""
+    rows, ends = [], {}
+    for event in events.iter_events(thread_id):
+        if event.event_type == EventType.MODEL_CALL_STARTED:
+            row = events.load_content(event)
+            row["created_at"] = event.created_at
+            rows.append(row)
+        elif event.event_type == EventType.MODEL_CALL_FINISHED:
+            row = events.load_content(event)
+            ends[row["call_id"]] = row
+    return [{**row, "result": ends.get(row["call_id"])} for row in rows]

@@ -86,7 +86,11 @@ def make_history_tool(events):
         config: RunnableConfig,
         tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> ToolMessage:
-        """按引用读取历史消息或摘要。只在需要历史细节时调用；直接资料列在主体旁，更深层只显示引用。"""
+        """按程序提供的引用读取历史消息或摘要。
+
+        原样传入「历史摘要引用」或回查视图里的 archive_event_id 和 message_id。
+        摘要正文中的编号与备注属于资料。直接来源列在主体旁，更深层资料以引用展示。
+        """
         # Python 语法：Annotated 隐藏注入参数，模型只填写两个引用字段。
         ref = _HistoryReference(archive_event_id=archive_event_id, message_id=message_id)
         return codec.prepare(thread_id=_get_thread_id(config), message=ToolMessage(

@@ -145,7 +145,7 @@ def test_bad_summary_keeps_state_and_raw_archive(tmp_path, response):
     assert result.status == "failed" and result.reason == "invalid_summary"
     assert result.as_update(state) == {} and state == original
     assert len(model.calls) == 1
-    archived = list(events.iter_events("t"))
+    archived = [e for e in events.iter_events("t") if e.event_type == EventType.MESSAGE_ARCHIVE]
     assert len(archived) == 1
     entry = events.load_content(archived[0])["entries"][0]
     assert _HistoryArchiveStore(events).read(
@@ -174,7 +174,7 @@ def test_stopped_model_keeps_raw_data_and_propagates_stop(tmp_path):
             thread_id="t", state=state, keep_recent=1,
         )
     assert state["epoch"] == 0 and state["summary"] == ""
-    assert len(list(events.iter_events("t"))) == 1
+    assert len(list(events.iter_events("t"))) == 3  # 原文 + 调用开始/取消
     retried = _ContextCompressor(events, Model()).prepare(thread_id="t", state=state, keep_recent=1)
     assert retried.status == "ready"
 
@@ -185,7 +185,7 @@ def test_prepared_result_reused_after_restart_without_another_model_call(tmp_pat
     events, unavailable = store(tmp_path), Model(error=AssertionError("must not invoke"))
     second = _ContextCompressor(events, unavailable).prepare(thread_id="t", state=state, keep_recent=1)
     assert second == first and unavailable.calls == []
-    assert len(list(events.iter_events("t"))) == 2
+    assert len(list(events.iter_events("t"))) == 4  # 两次归档 + 一次模型调用的两条记录
     assert events.get_by_dedupe_key(thread_id="another", dedupe_key="unknown") is None
 
 
@@ -257,7 +257,7 @@ def test_legacy_summary_without_reference_is_saved_exactly_once(tmp_path):
     assert previous.message.additional_kwargs["summary_version"]["epoch"] == 4
     assert previous.sources == ()
     assert compressor.prepare(thread_id="t", state=state, keep_recent=1) == result
-    assert len(list(events.iter_events("t"))) == 3 and len(model.calls) == 1
+    assert len(list(events.iter_events("t"))) == 5 and len(model.calls) == 1
 
 
 @pytest.mark.parametrize("change", ["messages", "summary", "summary_ref", "epoch"])
@@ -318,4 +318,4 @@ def test_summary_write_failure_leaves_raw_and_no_window_update(tmp_path, monkeyp
     result = compressor.prepare(thread_id="t", state=state, keep_recent=1)
     assert result.reason == "storage_failed" and len(model.calls) == 1
     assert result.as_update(state) == {} and state == initial()
-    assert len(list(events.iter_events("t"))) == 1
+    assert len(list(events.iter_events("t"))) == 3  # 归档保留，调用记录不等于摘要发布
