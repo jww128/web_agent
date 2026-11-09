@@ -190,6 +190,82 @@ def test_counter_reads_bound_sdk_tools_and_thinking_options(tmp_path, monkeypatc
     assert recorded[0]["extra_body"]["thinking"]["type"] == "disabled"
 
 
+def test_resumed_deepseek_tool_request_replays_reasoning_and_counts_same_messages(tmp_path, monkeypatch):
+    import httpx
+    from web_agent import input_count
+    from web_agent.deepseek_chat import DeepSeekToolChat
+
+    _, persistence, _ = runtime(tmp_path)
+    state = make_initial_state(target="local", goal="task", messages=[
+        SystemMessage(id="sys", content="original system"),
+        HumanMessage(id="task", content="original task"),
+        AIMessage(id="plan", content="ready", additional_kwargs={"reasoning_content": "原文\n  保留空格 "}),
+        AIMessage(id="call", content="", additional_kwargs={"reasoning_content": ""}, tool_calls=[
+            dict(id="call-1", name="local", args={}),
+        ]),
+        ToolMessage(id="result", content="local result", tool_call_id="call-1"),
+        AIMessage(id="legacy", content="legacy reply"),
+    ])
+    persistence.checkpoint_store.save(
+        thread_id="t", checkpoint_key="old", state=state, next_node="context_exploit",
+        context_ref=persistence.context_snapshots.save(messages=state["messages"], thread_id="t"),
+    )
+    _, persistence, loader = runtime(tmp_path)
+    counted = []
+    def count(payload):
+        counted.append(payload["messages"])
+        return 200
+
+    def reply(request):
+        payload = json.loads(request.content)
+        messages = payload["messages"]
+        if any(m["role"] == "assistant" and "reasoning_content" not in m for m in messages):
+            return httpx.Response(400, json={"error": {
+                "message": "The `reasoning_content` in the thinking mode must be passed back to the API.",
+            }})
+        assert messages == counted[-1]
+        assert messages[:2] == [
+            {"role": "system", "content": "original system"},
+            {"role": "user", "content": "original task"},
+        ]
+        assert messages[2]["reasoning_content"] == "原文\n  保留空格 "
+        assert messages[3]["reasoning_content"] == messages[5]["reasoning_content"] == ""
+        assert messages[3]["tool_calls"][0]["id"] == messages[4]["tool_call_id"] == "call-1"
+        return httpx.Response(200, json={
+            "id": "local-response", "object": "chat.completion", "created": 0, "model": "deepseek-v4-flash",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                "role": "assistant", "content": "flag{local_done}", "reasoning_content": "next",
+            }}],
+        })
+
+    monkeypatch.setattr(input_count, "load_deepseek_counter", lambda: count)
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        model = DeepSeekToolChat(
+            model="deepseek-v4-flash", api_key="offline-placeholder", base_url="https://api.deepseek.com",
+            http_client=client, max_retries=0,
+        )
+        def factory(entry_node):
+            return build_graph(
+                persistence=persistence, entry_node=entry_node, services=services(model),
+                settings=ContextSettings(100000, 4096),
+            )
+        result = resume_thread(thread_id="t", loader=loader, graph_factory=factory)
+    assert result["success"] is True
+    assert result["messages"][-1].additional_kwargs["reasoning_content"] == "next"
+
+
+def test_deepseek_reasoning_replay_is_limited_to_thinking_with_tools(tmp_path):
+    from web_agent.deepseek_chat import DeepSeekToolChat
+
+    events, _, _ = runtime(tmp_path)
+    model = DeepSeekToolChat(model="deepseek-v4-flash", api_key="offline-placeholder")
+    bound = model.bind_tools([make_history_tool(events)]).bind(extra_body={"thinking": {"type": "disabled"}})
+    messages = [AIMessage(content="reply", additional_kwargs={"reasoning_content": "saved"})]
+    for options in ({}, bound.kwargs):
+        payload = model._get_request_payload(messages, **options)
+        assert "reasoning_content" not in payload["messages"][0]
+
+
 def test_boundary_rejects_incomplete_tool_group_before_summary_or_checkpoint(tmp_path):
     events, persistence, _ = runtime(tmp_path)
     state, model = initial(), Summarizer()

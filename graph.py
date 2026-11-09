@@ -19,14 +19,15 @@ from web_agent.execution import compile_from_entry
 from web_agent.model_calls import ModelCallRecorder
 from web_agent.input_count import model_input_counter
 
-RECON_TIER=4
-EXPLOIT_TIER=4
-MAX_TIER=3
+RECON_TIER=5
+EXPLOIT_TIER=5
+MAX_TIER=10
 
 def _load_services(settings):
     # 延迟导入：本地图测试无需初始化模型、知识库或业务工具。
     from langchain.chat_models import init_chat_model
     from knowledge.store import KnowledgeStore
+    from web_agent.deepseek_chat import DeepSeekToolChat
     from web_agent.tools.browser_tool import browser
     from web_agent.tools.code_exec import run_python_in_docker
     from web_agent.tools.dirsearch_scan import dirsearch_scan
@@ -37,7 +38,7 @@ def _load_services(settings):
     from web_agent.tools.sqlmap_scan import sqlmap_scan
     from web_agent.tools.knowledge_tool import knowledge_retrieve
     return SimpleNamespace(
-        model=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
+        model=DeepSeekToolChat(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
         summarizer=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
         knowledge=KnowledgeStore(),
         recon_tools=[http_request,dirsearch_scan,browser,port_scan],
