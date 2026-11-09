@@ -6,6 +6,7 @@ from langchain_core.messages import message_to_dict
 from langchain_core.messages import AIMessage,BaseMessage,HumanMessage,SystemMessage,ToolMessage
 from web_agent.event_store import EventType, EventRecord, EventStore
 from web_agent._history_codec import _HistoryMessageCodec
+from web_agent.tools.result import tool_failure_kind
 
 
 class EventWriter(Protocol):
@@ -290,6 +291,7 @@ class EventRecorder:
             raise ValueError(
                 "ToolMessage has no tool_call_id"
             )
+        failure_kind = tool_failure_kind(message)
         return self.writer.append(
             thread_id=thread_id,
             dedupe_key=(
@@ -303,10 +305,7 @@ class EventRecorder:
                 "message_id": message.id,
                 "tool_call_id": tool_call_id,
                 "tool_name":message.name,
-                "status":getattr(
-                    message,
-                    "status",
-                    None
-                )
+                "status": "error" if failure_kind else message.status,
+                **({"failure_kind": failure_kind} if failure_kind else {}),
             }
         )

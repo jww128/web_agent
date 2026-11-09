@@ -61,15 +61,6 @@ def _search_flag(obj,regex):
                 return hit
     return None
 
-def _tool_ok(m)->bool:
-    """从 ToolMessage 读 ok 字段。兼容 dict content（新工具）与字符串 content（旧消息）。"""
-    c=m.content
-    if isinstance(c,dict):
-        return c.get("ok",True)
-    if isinstance(c,str):
-        return not c.startswith("[错误]")
-    return True
-
 def _last_model_requested_tools(messages) -> bool:
     """从末尾向前找最近一条 AI 消息，判断模型是否请求了工具。
     用于"路由在工具节点之后"的结构：此时最后一条通常是 ToolMessage，
@@ -163,9 +154,6 @@ def exploit_node(state: State, *, model):
 
 #攻击路由
 def exploit_router(state: State):
-    errs=sum(1 for m in state["messages"][-3:] if m.type == "tool" and not _tool_ok(m))
-    if errs>=2:
-        return "exploit"
     #使用确定性程序去查找flag，但是可能会因为llm的幻觉而提前输出假flag而退出循环
     for m in state["messages"][-4:]:
         if _search_flag(m.content,FLAG_RE):
