@@ -224,7 +224,7 @@ def run(directory=DEFAULT_DIRECTORY, *, resume=False):
         # 强制需要原文的引导式回查：测试工具协议与恢复，不冒充自发回查能力。
         query = HumanMessage(id=f"{run_id}:question", content=(
             "请找出最初蓝箱记录中的原始测量备注，不能用编号或期限代替。必须先调用 read_history 读取当前摘要引用，"
-            "需要更深原文时按引用继续核验，最后只输出 JSON。"
+            "按 next_cursor 翻页，找到来源引用后按引用读取原文，最后只输出 JSON。"
         ))
         if not any(m.id == query.id for m in state["messages"]):
             state = save_update(state, {"messages": [query]}, f"eval_query_{run_id}")
@@ -239,7 +239,7 @@ def run(directory=DEFAULT_DIRECTORY, *, resume=False):
             state = save_update(state, {"messages": [HumanMessage(
                 id=f"{run_id}:continue-{round_tag}", content="补充：允许继续沿引用核验最初原文；已有工具结果可以直接使用，找到测量备注后给出 JSON。",
             )]}, f"eval_continue_{run_id}_{round_tag}")
-        for step in range(0 if previous.get("contains_expected") else 3):
+        for step in range(0 if previous.get("contains_expected") else 6):
             stage = "guided_recall_extension" if calls >= 2 else "guided_recall"
             response = invoke(build_context(state), stage, state, tools=[history], json_mode=True)
             state = save_update(state, {"messages": [response]}, f"eval_recall_response_{run_id}_{round_tag}_{step}")
@@ -247,7 +247,7 @@ def run(directory=DEFAULT_DIRECTORY, *, resume=False):
                 checks["guided_recall"] = {"tool_calls": calls, "answer": response.content,
                                             "contains_expected": "calibration-48217" in response.content}
                 break
-            if step == 2:
+            if step == 5:
                 checks["guided_recall"] = {"tool_calls": calls, "stopped": "tool_round_limit"}
                 break
             state = execute_history(state, f"eval_history_{run_id}_{round_tag}_{step}")
@@ -263,14 +263,18 @@ def run(directory=DEFAULT_DIRECTORY, *, resume=False):
                                         "has_reasoning": bool(probe.additional_kwargs.get("reasoning_content"))}
         if checks.get("guided_recall", {}).get("answer"):
             checks["guided_recall"]["assessment"] = grade_readback(checks["guided_recall"]["answer"])
-            bodies = []
+            observed = False
             for message in state["messages"]:
                 if message.type == "tool" and message.additional_kwargs.get("history_reference"):
                     payload = json.loads(message.content)
-                    bodies += [item["原文"] for item in payload["关联资料"]]
-            checks["guided_recall"]["original_body_observed"] = any(
-                body["data"].get("id") == f"{run_id}:critical" for body in bodies
-            )
+                    data = payload.get("data", {})
+                    observed |= (data.get("reference", {}).get("message_id") == f"{run_id}:critical"
+                                 and bool(data.get("text")))
+                    observed |= any(
+                        item["原文"]["data"].get("id") == f"{run_id}:critical"
+                        for item in payload.get("关联资料", [])
+                    )
+            checks["guided_recall"]["original_body_observed"] = observed
             if not checks.get("verbatim_control"):
                 prompt = HumanMessage(content='只从已返回的最初原文逐字摘录：“原始测量备注”之后、逗号之前的字符串。不要解释字段含义，不再调用工具。只返回 JSON，字段名为 verbatim。')
                 control = invoke([*build_context(state), prompt], "verbatim_readback_control", state, json_mode=True)

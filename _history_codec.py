@@ -7,7 +7,7 @@ import json
 from copy import deepcopy
 from typing import Any
 
-from langchain_core.messages import BaseMessage, message_to_dict
+from langchain_core.messages import BaseMessage, ToolMessage, message_to_dict
 
 from web_agent._history_archive import (
     _AvailableHistory,
@@ -19,6 +19,8 @@ from web_agent._history_archive import (
     _reference_stub,
 )
 from web_agent.event_store import EventStore
+from web_agent._history_pages import render_page
+from web_agent.tools.result import RESULT_LIMIT, tool_result
 
 
 _VIEW_TAG = "history_view"
@@ -116,6 +118,8 @@ class _HistoryMessageCodec:
         # 先检查包装类型，不能把新调用请求误当成历史载荷清空。
         _reference_stub(message, reference)
         descriptor = metadata.get(_VIEW_TAG)
+        if isinstance(descriptor, dict) and descriptor.get("version") == 2:
+            return self._restore_page(thread_id, message, reference, descriptor)
         if descriptor is not None:
             descriptor = _view(descriptor, thread_id, reference)
             if (
@@ -178,6 +182,52 @@ class _HistoryMessageCodec:
             "related": related_items,
             "render_hash": _digest(content),
         }
+        return result
+
+    def prepare_page(
+        self, *, thread_id: str, reference: _HistoryReference, cursor: str | None,
+        tool_call_id: str,
+    ) -> ToolMessage:
+        payload, anchor = render_page(self.archives, thread_id, reference, cursor)
+        content = json.dumps(payload, ensure_ascii=False)
+        result = ToolMessage(name="read_history", tool_call_id=tool_call_id,
+                             content=content, status="success" if payload["ok"] else "error")
+        if anchor is not None:
+            page_ref, _ = self.archives.events.blob_store.put_text(content)
+            result.additional_kwargs.update({
+                _REFERENCE_TAG: anchor.to_dict(),
+                _VIEW_TAG: {
+                    "version": 2, "thread_id": thread_id, "reference": anchor.to_dict(),
+                    "cursor": cursor, "page_ref": page_ref,
+                },
+            })
+        return result
+
+    def _restore_page(self, thread_id, message, reference, descriptor):
+        if (
+            not isinstance(message, ToolMessage)
+            or set(descriptor) != {"version", "thread_id", "reference", "cursor", "page_ref"}
+            or descriptor["thread_id"] != thread_id
+            or _reference(descriptor["reference"]) != reference
+            or not isinstance(descriptor["page_ref"], str)
+            or (descriptor["cursor"] is not None and not isinstance(descriptor["cursor"], str))
+        ):
+            raise ValueError("invalid history page descriptor")
+        page_ref = descriptor["page_ref"]
+        if isinstance(message.content, str) and page_ref == f"sha256:{_digest(message.content)}":
+            return message
+        result = _reference_stub(message, reference)
+        result.additional_kwargs[_VIEW_TAG] = deepcopy(descriptor)
+        try:
+            content = self.archives.events.blob_store.get_text(page_ref)
+            if len(content.encode("utf-8")) > RESULT_LIMIT:
+                raise ValueError("oversized history page")
+            result.content = content
+        except (OSError, ValueError):
+            result.content = json.dumps(tool_result(
+                "read_history", {}, kind="history_unavailable", error="历史分页内容不可读取",
+            ), ensure_ascii=False)
+            result.status = "error"
         return result
 
     def to_storage(self, *, thread_id: str, message: BaseMessage) -> BaseMessage:

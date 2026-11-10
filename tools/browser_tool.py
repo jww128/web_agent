@@ -2,7 +2,6 @@
 
 import atexit
 from collections import deque
-import json
 import threading
 import time
 from typing import Annotated, Optional
@@ -12,6 +11,7 @@ from playwright.sync_api import Error, TimeoutError as PlaywrightTimeout, sync_p
 
 from web_agent.tools._browser_process import BrowserProcess
 from web_agent.tools.compress import FLAG_RE, _extract_zones
+from web_agent.tools.result import clip_text, tool_result
 
 _QUEUE_TIMEOUT = 15
 _ACTION_TIMEOUT = 90
@@ -21,25 +21,9 @@ _INSPECTIONS = {"read_text", "read_html"}
 _ACTIONS = _INSPECTIONS | {"navigate", "click", "type", "press", "eval", "wait", "back"}
 _TEXT_LIMITS = {
     "action": 64, "url": 768, "title": 384, "target": 512, "selector": 512,
-    "key": 128, "text": 2400, "result": 1200, "page_warning": 384, "flag_found": 384,
+    "key": 128, "text": 2400, "result": 1200, "page_warning": 384, "flag_found": 520,
 }
 _TRANSPORT_ERRORS = (EOFError, OSError)
-
-
-def _clip(text, limit):
-    """Keep the UTF-8 size of the serialized value within its field budget."""
-    prefix = text[:limit].encode("utf-8", errors="replace").decode("utf-8")
-    if len(json.dumps(prefix, ensure_ascii=False).encode("utf-8")) <= limit:
-        return prefix
-    lo, hi = 0, len(prefix)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        size = len(json.dumps(prefix[:mid], ensure_ascii=False).encode("utf-8"))
-        if size <= limit:
-            lo = mid
-        else:
-            hi = mid - 1
-    return prefix[:lo]
 
 
 def _result(action, *, error="", kind=None, **data):
@@ -48,24 +32,20 @@ def _result(action, *, error="", kind=None, **data):
     for key, limit in _TEXT_LIMITS.items():
         value = data.get(key)
         if isinstance(value, str):
-            data[key] = _clip(value, limit)
+            data[key] = clip_text(value, limit)
             truncated |= data[key] != value
     if "zones" in data:
         bounded = {}
         for zone, values in data["zones"].items():
             unique = list(dict.fromkeys(value.strip() for value in values if value.strip()))
-            items = [_clip(value, 160) for value in unique[:4]]
+            items = [clip_text(value, 160) for value in unique[:4]]
             if items:
                 bounded[zone] = items
             truncated |= items != unique
         data["zones"] = bounded
-    detail = _clip(error, 480)
-    if truncated or detail != error:
+    if truncated:
         data["truncated"] = True
-    result = {"ok": kind is None, "tool": "browser", "data": data, "error": detail}
-    if kind is not None:
-        result["error_kind"] = kind
-    return result
+    return tool_result("browser", data, kind=kind, error=error)
 
 
 def _flag(text):
@@ -162,7 +142,7 @@ def _serve(connection):
         # A startup exception is returned before the first action is sent.
         # After startup, an unexpected worker exit is treated as an unknown outcome.
         if not started:
-            connection.send(_clip(f"{type(exc).__name__}: {exc}", 480))
+            connection.send(clip_text(f"{type(exc).__name__}: {exc}", 480))
 
 
 class _BrowserSession:

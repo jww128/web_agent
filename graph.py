@@ -1,6 +1,4 @@
 import json
-import re
-from functools import partial
 from types import SimpleNamespace
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -18,6 +16,8 @@ from web_agent.node_persistence import NodePersistence,fixed_next_node
 from web_agent.execution import compile_from_entry
 from web_agent.model_calls import ModelCallRecorder
 from web_agent.input_count import model_input_counter
+from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
+from web_agent.tools.result import compact_invocation_error
 
 RECON_TIER=5
 EXPLOIT_TIER=5
@@ -26,7 +26,6 @@ MAX_TIER=10
 def _load_services(settings):
     # 延迟导入：本地图测试无需初始化模型、知识库或业务工具。
     from langchain.chat_models import init_chat_model
-    from knowledge.store import KnowledgeStore
     from web_agent.deepseek_chat import DeepSeekToolChat
     from web_agent.tools.browser_tool import browser
     from web_agent.tools.code_exec import run_python_in_docker
@@ -36,13 +35,11 @@ def _load_services(settings):
     from web_agent.tools.source_reader import source_reader
     from web_agent.tools.port_scan import port_scan
     from web_agent.tools.sqlmap_scan import sqlmap_scan
-    from web_agent.tools.knowledge_tool import knowledge_retrieve
     return SimpleNamespace(
         model=DeepSeekToolChat(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
         summarizer=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
-        knowledge=KnowledgeStore(),
         recon_tools=[http_request,dirsearch_scan,browser,port_scan],
-        exploit_tools=[raw_http_request,http_request,source_reader,run_python_in_docker,browser,sqlmap_scan,knowledge_retrieve],
+        exploit_tools=[raw_http_request,http_request,source_reader,run_python_in_docker,browser,sqlmap_scan],
     )
 
 def _search_flag(obj,regex):
@@ -73,13 +70,6 @@ def _last_model_requested_tools(messages) -> bool:
         break                              # system/human 之前没有 AI → 视为不请求
     return False
 
-def _build_query(state: State):
-    words=[]
-    for f in state["findings"][-5:]:
-        s=str(f.get("summary",""))
-        words+=[w for w in re.split(r"[\s,，。;；:：]+", s) if 2 <= len(w) <= 20]
-    return " ".join(words[-15:])
-
 #侦察节点
 def recon_node(state: State, *, model):
     ctx=build_context(state)
@@ -102,7 +92,7 @@ def recon_router(state: State):
     return "analyze"
 
 #分析节点用于生成攻击计划
-def analyze_context(state: State, *, knowledge):
+def analyze_context(state: State):
     recent = "\n".join(
         f"[{m.__class__.__name__}] {str(m.content)[:300]}" for m in state["messages"][-6:]
     )
@@ -113,15 +103,12 @@ def analyze_context(state: State, *, knowledge):
     请分析攻击面，只输出 JSON 攻击计划：
     {{"attack_surface": ["可疑入口/参数/文件"], "vuln_hypotheses": ["每个入口对应的漏洞假设"], "next_steps": ["下一步具体探测动作"]}}
     """
-    query=_build_query(state)
-    hits = knowledge.recall(query, top_k=2) if query else []
-    if hits:
-        prompt += "\n[相关攻击经验]\n" + "\n\n".join(e.render() for e, _ in hits)
+    # 跨题经验留待正式 RAG 接入，此处的分析请求只使用当前任务材料。
     return [*build_context(state), HumanMessage(content=prompt)]
 
 
-def analyze_node(state: State, *, model, knowledge):
-    result = model.invoke(analyze_context(state, knowledge=knowledge))
+def analyze_node(state: State, *, model):
+    result = model.invoke(analyze_context(state))
     log_model_call("analyze",result)
     if result.tool_calls:
         return {"messages": [result]}
@@ -227,7 +214,7 @@ def build_graph(
     analyze_tools = [history_tool]
     requests = {
         "recon": build_context,
-        "analyze": partial(analyze_context, knowledge=services.knowledge),
+        "analyze": analyze_context,
         "exploit": build_context,
     }
     tool_sets = {"recon": recon_tools, "analyze": analyze_tools, "exploit": exploit_tools}
@@ -289,19 +276,24 @@ def build_graph(
     builder.add_node("context_exploit", boundaries["exploit"].invoke)
     builder.add_node("recon", model_node("recon", recon_node, fixed_next_node("recon_tool")))
     builder.add_node("analyze", model_node(
-        "analyze", partial(analyze_node, knowledge=services.knowledge), analysis_next,
+        "analyze", analyze_node, analysis_next,
     ))
     builder.add_node("exploit", model_node("exploit", exploit_node, fixed_next_node("exploit_tool")))
     builder.add_node("recon_tool", wrap_runnable_node(
-        node_name="recon_tool", node=ToolNode(recon_tools), persistence=persistence,
+        node_name="recon_tool", node=ToolNode(recon_tools, handle_tool_errors=compact_invocation_error),
+        persistence=persistence,
         next_node_resolver=next_recon,
     ))
     builder.add_node("analyze_tool", wrap_runnable_node(
-        node_name="analyze_tool", node=ToolNode(analyze_tools), persistence=persistence,
+        node_name="analyze_tool", node=ToolNode(analyze_tools, handle_tool_errors=compact_invocation_error),
+        persistence=persistence,
         next_node_resolver=fixed_next_node("context_analyze"),
     ))
     builder.add_node("exploit_tool", wrap_runnable_node(
-        node_name="exploit_tool", node=ToolNode(exploit_tools), persistence=persistence,
+        node_name="exploit_tool",
+        node=ToolNode(exploit_tools, handle_tool_errors=compact_invocation_error,
+                      wrap_tool_call=complete_legacy_knowledge_call),
+        persistence=persistence,
         next_node_resolver=next_exploit,
     ))
     builder.add_node(

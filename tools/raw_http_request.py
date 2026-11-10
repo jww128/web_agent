@@ -3,7 +3,8 @@ import requests
 from typing import Annotated, Optional
 from langchain.tools import tool
 
-from web_agent.tools.compress import _parse_response
+from web_agent.tools.compress import _parse_response, request_failure
+from web_agent.tools.result import tool_result
 
 urllib3.disable_warnings()
 
@@ -25,28 +26,10 @@ def raw_http_request(
             timeout=timeout,
             verify=False,
         )
-    except requests.exceptions.Timeout:
-        return{
-            "ok":False,
-            "tool":"raw_http_request",
-            "data":{
-                "url":url,
-            },
-            "error":f"请求超时（{timeout} 秒）"
-        }
-    except requests.exceptions.RequestException as e:
-        return {
-            "ok":False,
-            "tool":"raw_http_request",
-            "data":{
-                "url":url,
-            },
-            "error":f"{type(e).__name__}: {e}"
-        }
-
-    return {
-        "ok":True,
-        "tool":"raw_http_request",
-        "data":_parse_response(resp),
-        "error":""
-    }
+    except requests.exceptions.Timeout as exc:
+        return request_failure("raw_http_request", url, exc, kind="timeout")
+    except (requests.exceptions.InvalidURL, requests.exceptions.MissingSchema, ValueError) as exc:
+        return request_failure("raw_http_request", url, exc, kind="invalid_argument")
+    except requests.exceptions.RequestException as exc:
+        return request_failure("raw_http_request", url, exc, kind="request_failed")
+    return tool_result("raw_http_request", _parse_response(resp))

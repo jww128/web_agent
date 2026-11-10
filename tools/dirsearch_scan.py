@@ -1,10 +1,16 @@
+"""Directory scan with a bounded result and explicit partial coverage."""
+
+import math
 import time
-import requests
 from typing import Annotated
+from urllib.parse import urlsplit
+
 import dirsearch
+import requests
 from langchain.tools import tool
 
-# CTF 高频探测词表（显式全路径，不靠扩展名展开，控制请求量）
+from web_agent.tools.compress import flag_in
+from web_agent.tools.result import bounded_rows, clip_text, tool_result
 CTF_WORDLIST = [
     # 信息泄露类
     "robots.txt", "sitemap.xml", ".env", ".git/", ".svn/", ".htaccess",
@@ -24,89 +30,103 @@ CTF_WORDLIST = [
     "cmd.php", "eval.php", "webshell.php",
 ]
 
-#类的继承，session即为保存会话的http请求
+_TOOL = "dirsearch_scan"
+
+
 class _SlowSession(requests.Session):
-    #子类的初始化
-    def __init__(self, delay: float):
-        #父类的初始化
+    def __init__(self, delay: float, deadline: float):
         super().__init__()
         self.delay = delay
+        self.deadline = deadline
 
-    #子类重写父类的request方法
-    """
-    *args接收任意数量的位置参数
-    **kwargs接收任意数量的关键字参数
-    不管给 request() 传什么参数，先全部接住
-    """
     def request(self, *args, **kwargs):
-        #先进行暂停sleep
+        remaining = self.deadline - time.monotonic()
+        if remaining <= self.delay:
+            raise TimeoutError("目录扫描达到总时限")
         time.sleep(self.delay)
-        #直接返回父类request的全部调用，子类只是为了实现暂停，不涉及父类核心代码的改动
+        kwargs["timeout"] = min(kwargs["timeout"], remaining - self.delay)
         return super().request(*args, **kwargs)
+
 
 @tool
 def dirsearch_scan(
-    url: Annotated[str, "要扫描的授权 Web 目标根 URL，如 http://xxx.challenge.ctf.show/"],
-    delay: Annotated[float, "每个请求之间的间隔秒数（限速），默认 0.05"] = 0.05,
-)->dict:
-    """
-    使用 dirsearch 对授权 Web 目标做目录/文件发现（内置 CTF 高频词表约 65 条），
-    返回发现的路径、状态码、响应大小和 Content-Type（404 已过滤）。
-    """
-
-    results:list=[]
-    errors:list=[]
-
-    def handle_result(result: dirsearch.FuzzerResult)->None:
-        results.append(result)
-
-    def handle_error(error: Exception) -> None:
-        errors.append(f"{type(error).__name__}: {error}")
-
-    config=dirsearch.FuzzerConfig(
-        url=url,
-        wordlist=CTF_WORDLIST,
-        extensions=(),
-        timeout=10.0,
-        exclude_status_codes=frozenset({404}),
-        session_factory=lambda: _SlowSession(delay),
-    )
-
+    url: Annotated[str, "授权 Web 目标根 URL"],
+    delay: Annotated[float, "每个请求的限速间隔秒数，默认 0.05"] = 0.05,
+    timeout: Annotated[float, "整次扫描总时限秒数，默认 60"] = 60,
+) -> dict:
+    """扫描目录和文件，返回有界的路径、状态码和响应特征。"""
     try:
-        fuzzer=dirsearch.DirsearchFuzzer(
-            config=config,
-            on_result=handle_result,
-            on_error=handle_error,
-        )
-        fuzzer.run()
-    except Exception as e:
-        return {
-            "ok": False,
-            "tool":"dirsearch_scan",
-            "data":{
-                "url":url,
-            },
-            "error":f"扫描失败: {type(e).__name__}: {e}"
-        }
+        target = urlsplit(url)
+        if target.scheme not in {"http", "https"} or not target.hostname:
+            raise ValueError("URL 需要 HTTP 或 HTTPS 主机")
+        if not math.isfinite(delay) or not math.isfinite(timeout) or delay < 0 or timeout <= 0:
+            raise ValueError("扫描时限或间隔无效")
+    except ValueError as exc:
+        return tool_result(_TOOL, {}, kind="invalid_argument", error=str(exc))
 
-    paths=[
-        {
-            "path":r.path,"status": r.status,"length":r.length,
-            "content_type":r.content_type,"redirect":r.redirect,
-        }
-        for r in results
-    ][:30]
+    paths = {}
+    errors = {}
+    responses = failed = 0
+    candidate = None
+    truncated = False
 
-    return {
-        "ok": True,
-        "tool":"dirsearch_scan",
-        "data":{
-            "url":url,
-            "wordlist_size":len(CTF_WORDLIST),
-            "paths_found":len(results),
-            "paths":paths,
-            "truncated":len(results)>30,
-            "errors":errors[:3],
-        },
-        "error":" "
-    }
+    def on_response(response):
+        nonlocal responses, candidate
+        responses += 1
+        if candidate is None:
+            candidate = flag_in(response.body.decode("utf-8", errors="replace"))
+
+    def on_result(response):
+        nonlocal truncated
+        on_response(response)
+        row = {"status": response.status, "length": response.length}
+        for key, limit in (("path", 360), ("content_type", 160), ("redirect", 360)):
+            original = getattr(response, key)
+            if original:
+                shown = clip_text(original, limit)
+                row[key] = shown
+                truncated |= shown != original
+        paths[(response.path, response.status)] = row
+
+    def on_error(exc):
+        nonlocal failed
+        failed += 1
+        label = "timeout" if isinstance(exc, requests.exceptions.Timeout) else clip_text(type(exc).__name__, 96)
+        errors[label] = errors.get(label, 0) + 1
+
+    deadline = time.monotonic() + timeout
+    config = dirsearch.FuzzerConfig(
+        url=url, wordlist=CTF_WORDLIST, extensions=(), timeout=10.0,
+        exclude_status_codes=frozenset({404}), session_factory=lambda: _SlowSession(delay, deadline),
+    )
+    kind, error = None, ""
+    try:
+        dirsearch.DirsearchFuzzer(
+            config=config, on_result=on_result, on_not_found=on_response, on_error=on_error,
+        ).run()
+    except TimeoutError as exc:
+        kind, error = "timeout", str(exc)
+    except Exception as exc:
+        kind, error = "scan_failed", str(exc)
+
+    data = {"responses": responses, "paths_found": len(paths)}
+    if paths:
+        ranked = sorted(paths.values(), key=lambda row: (row["status"] // 100, row.get("path", "")))
+        data["paths"] = bounded_rows(ranked, 5800)
+        omitted = len(paths) - len(data["paths"])
+        if omitted:
+            data["omitted"] = omitted
+            truncated = True
+    if candidate:
+        data["flag_found"] = candidate
+    if failed:
+        data["failed_requests"] = failed
+        data["error_counts"] = dict(sorted(errors.items())[:6])
+        if responses == 0 and kind is None:
+            kind = "timeout" if errors.get("timeout") == failed else "scan_failed"
+            error = "扫描未收到任何响应"
+    if (failed or kind) and responses:
+        data["partial"] = True
+    if truncated:
+        data["truncated"] = True
+    return tool_result(_TOOL, data, kind=kind, error=error)

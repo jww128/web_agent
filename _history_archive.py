@@ -270,6 +270,32 @@ class _HistoryArchiveStore:
         except OSError:
             return _AvailableHistory(canonical, None, sources, "unreadable")
 
+    def tool_group(
+        self, thread_id: str, reference: _HistoryReference, message: AIMessage,
+    ) -> list[_HistoryReference]:
+        """Locate the immediate tool results using their occurrence IDs in this window."""
+        self._locate_one(thread_id, reference)
+        event = self.events.get_event(reference.archive_event_id)
+        payload = self.events.load_content(event)
+        entries = payload["entries"]
+        index = next(i for i, entry in enumerate(entries) if entry["message_id"] == reference.message_id)
+        manifest = json.loads(self.events.blob_store.get_text(payload["source_context_ref"]))
+        calls = [call["id"] for call in message.tool_calls]
+        first = index + 1
+        end = first + len(calls)
+        matched = {}
+        for position in range(first, min(end, len(entries))):
+            entry = entries[position]
+            blob = manifest["message_refs"][len(payload["prefix_ids"]) + position]
+            body = json.loads(self.events.blob_store.get_text(blob))
+            result = messages_from_dict([body])[0]
+            if not isinstance(result, ToolMessage) or result.id != entry["message_id"]:
+                raise ValueError("invalid archived tool group")
+            matched[result.tool_call_id] = _HistoryReference(reference.archive_event_id, result.id)
+        if set(matched) != set(calls):
+            raise ValueError("archived tool group is incomplete")
+        return [matched[call] for call in calls]
+
     def _locate_one(self, thread_id: str, reference: _HistoryReference) -> dict[str, Any]:
         event = self.events.get_event(reference.archive_event_id)
         if event is None:

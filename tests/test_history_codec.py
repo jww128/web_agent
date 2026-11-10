@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.graph import END, StateGraph
 
 from web_agent._history_archive import _HistoryArchiveStore
+from web_agent._history_archive import _HistoryReference
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore
@@ -65,6 +66,57 @@ def wrapper(recall, message_id="current-result"):
         id=message_id, tool_call_id="current-call", name="read_history",
         content="arbitrary temporary display", artifact={"temporary": "not persisted"},
     ))
+
+
+def test_history_group_paginates_reasoning_before_results_and_supports_direct_read(tmp_path):
+    _, archives, codec, _, snapshots, *_ = runtime(tmp_path)
+    reasoning = "思路\t" * 2600
+    tool_output = "证据\r\n" * 4000
+    assistant = AIMessage(
+        id="assistant", content="plan", additional_kwargs={"reasoning_content": reasoning},
+        tool_calls=[{"id": "a", "name": "first", "args": {}},
+                    {"id": "b", "name": "second", "args": {}}],
+    )
+    event = archives.archive(
+        thread_id="task", archive_key="group", keep_recent=1,
+        messages=[SystemMessage(id="s", content="system"), HumanMessage(id="h", content="task"),
+                  assistant,
+                  ToolMessage(id="tb", tool_call_id="b", content="second result"),
+                  ToolMessage(id="ta", tool_call_id="a", content=tool_output),
+                  AIMessage(id="recent", content="unrelated")],
+    )
+    ref = _HistoryReference(event.event_id, "assistant")
+    first = codec.prepare_page(thread_id="task", reference=ref, cursor=None, tool_call_id="read")
+    stored = snapshots.save(messages=[first.model_copy(update={"id": "page"})],
+                            thread_id="task", history_codec=codec)
+    restored = snapshots.load(content_ref=stored, thread_id="task", history_codec=codec)[0]
+    assert restored.content == first.content
+    assert snapshots.load_with_refs(content_ref=stored)[0][0].content == ""
+
+    pages = []
+    cursor = None
+    for _ in range(30):
+        result = codec.prepare_page(thread_id="task", reference=ref, cursor=cursor, tool_call_id="read")
+        assert result.status == "success"
+        assert len(result.content.encode("utf-8")) <= 8192
+        data = json.loads(result.content)["data"]
+        pages.append(data)
+        cursor = data.get("next_cursor")
+        if cursor is None:
+            break
+    assert cursor is None
+    assert list(dict.fromkeys(page["section"] for page in pages)) == [
+        "reasoning", "reply", "tool_requests", "tool_output",
+    ]
+    assert "".join(page["text"] for page in pages if page["section"] == "reasoning") == reasoning
+    assert "".join(page["text"] for page in pages if page["reference"]["message_id"] == "ta") == tool_output
+    assert pages[-1]["text"] == "second result"
+
+    target = _HistoryReference(event.event_id, "ta")
+    direct = codec.prepare_page(thread_id="task", reference=target, cursor=None, tool_call_id="direct")
+    assert json.loads(direct.content)["data"]["section"] == "tool_output"
+    invalid = codec.prepare_page(thread_id="task", reference=target, cursor="0:9999999", tool_call_id="bad")
+    assert json.loads(invalid.content)["error_kind"] == "invalid_cursor"
 
 
 def body_ref(events, event):

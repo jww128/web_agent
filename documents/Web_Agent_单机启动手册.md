@@ -41,14 +41,14 @@ COMPRESSION_RETRY_MESSAGES=12
 
 ## 3. 确认 Docker 与 Chromium
 
-**Docker 是当前生产图的启动条件。** 在 Windows 启动 Docker Desktop，等待 Linux 容器引擎就绪。在准备运行 Agent 的同一个终端依次检查 Docker CLI 和项目 Python SDK。
+Docker 在首次调用容器工具时连接。计划使用该工具时，先在 Windows 启动 Docker Desktop，等待 Linux 容器引擎就绪。在运行 Agent 的同一个终端检查 Docker CLI 和项目 Python SDK。
 
 ```powershell
 docker version
 .\.venv\Scripts\python.exe -X utf8 -c "import docker; c=docker.from_env(timeout=5); print(c.ping()); c.close()"
 ```
 
-预期 `docker version` 有 Server 信息，Python 检查返回 `True`。生产图在导入代码执行工具时就会连接 Docker，因此 Python 检查尤为关键。 [工具初始化](E:/CTF_AGENT/agent/web_agent/tools/code_exec.py:6)
+预期 `docker version` 有 Server 信息，Python 检查返回 `True`。引擎或镜像不可用时，容器工具会返回相应的失败类型。 [工具实现](E:/CTF_AGENT/agent/web_agent/tools/code_exec.py)
 
 若 CLI 能连接而 Python 检查失败，查看当前 Docker context 的端点。
 

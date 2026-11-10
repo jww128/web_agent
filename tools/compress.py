@@ -1,77 +1,94 @@
-import re#正则表达式
-import html as html_mod
+"""Field selection for HTTP responses and shared HTML extraction."""
 
-KEEP_HEADERS={
-    "content-type","content-length","location","set-cookie",
-    "server","x-powered-by","www-authenticate","refresh",
-    "x-frame-options","content-security-policy","x-requested-with",
-}#集合白名单，可用于判断是否在白名单内
-BODY_LIMIT=1000
-DEFAULT_BODY_LIMIT=1000
-#编译正则表达式，方便后续直接使用
-FLAG_RE=re.compile(r"(?<![\w.\-#])(?:flag|ctfshow)\{[^\s;:,}]{4,80}\}",re.I)
-#r表示原始字符串，将引号内所有字符看为独立单独的字符，忽视转义
-#|代表或，\在正则中代表匹配，[]代表除了，^代表任意，+代表前面的式子出现一次或多次，re.I代表忽略大小写
-def _compress_headers(headers:dict)->list[str]:
-    """只保留白名单响应头(含所有X-自定义头)"""
-    out=[]
-    #k,v序列解包，k为header字段，v为字段值
-    for k,v in headers.items():
-        #lower为转小写，startswith为以什么开头
-        if k.lower() in KEEP_HEADERS or k.lower().startswith("x-"):
-            #out字典中追加格式化后的k，v值
-            out.append(f"{k}:{v}")
-    return out
+import html
+import re
 
-def _extract_zones(body:str)->dict:
-    """从HTML中抽取CTF关键区域(注释/脚本/表单/链接)+压缩后的纯文本"""
-    zones={
-        #.任意字符，*0个或多个，?非贪婪匹配，S表示可以匹配到换行符
-        "comments":re.findall(r"<!--(.*?)-->",body,re.S),
-        "scripts":re.findall(r"<script[^>]*>(.*?)</script>",body,re.S),
-        "forms":re.findall(r"<form[^>]*>.*?</form>",body,re.S),
-        "links":re.findall(r'<a[^>]+href=["\']([^"\']+)["\']',body,re.I),
-    }
-    text=re.sub(r"<style.*?</style>"," ",body,flags=re.S)
-    text=re.sub(r"<[^>]+>"," ",text)
-    text=html_mod.unescape(text)
-    text=re.sub(r"\s+"," ",text).strip()
-    zones["text"]=text
-    return zones
+from web_agent.tools.result import clip_text, json_bytes, tool_result
 
-def _cut(s:str,limit:int)->str:
-    #:表示索引到目标值，往后进行截断
-    return s if len(s) <= limit else s[:limit] + f"...[截断 {len(s)}→{limit}]"
+FLAG_RE = re.compile(r"(?<![\w.\-#])(?:flag|ctfshow)\{[^\s;:,}]{4,80}\}", re.I)
+_KEEP_HEADERS = (
+    "content-type", "location", "set-cookie", "www-authenticate", "refresh",
+    "content-security-policy", "x-frame-options", "server", "x-powered-by",
+    "content-length", "content-disposition", "content-range",
+)
 
-def _clean_source(txt:str)->str:
-    """源码清洗：去行尾空白、折叠连续空行。注释保留（CTF 的 flag/hint 常在注释里）。"""
-    out,blank=[],0
-    for line in txt.splitlines():
-        line=line.rstrip()
-        if not line.strip():
-            blank+=1
-            if blank>1:
-                continue
-        else:
-            blank=0
-        out.append(line)
-    return "\n".join(out)
 
-def _parse_response(resp,body_limit:int=BODY_LIMIT)->dict:
-    """把 requests 响应解析成结构化 dict（程序可读，所有字段有界）。"""
-    if not resp.encoding or resp.encoding.lower() in ("iso-8859-1","ascii"):
-        resp.encoding = resp.apparent_encoding or "utf-8"
-    zones = _extract_zones(resp.text)
-    flag_hit = FLAG_RE.search(resp.text)
+def flag_in(text: str) -> str | None:
+    match = FLAG_RE.search(text)
+    return match.group(0) if match else None
+
+
+def _extract_zones(body: str) -> dict:
+    text = re.sub(r"<style.*?</style>|<script\b[^>]*>.*?</script>", " ", body, flags=re.I | re.S)
+    text = re.sub(r"<[^>]+>", " ", text)
     return {
-        "status": resp.status_code,
-        "url": resp.url,
-        "headers":dict((k, v) for k, v in resp.headers.items()
-                       if k.lower() in KEEP_HEADERS or k.lower().startswith("x-")),
-        "text":_cut(zones["text"],body_limit),
-        "flag_found":flag_hit.group(0) if flag_hit else None,
-        "zones":{
-            k:[i.strip()[:200] for i in v][:10]
-            for k, v in zones.items() if k!="text"
-        }
+        "comments": re.findall(r"<!--(.*?)-->", body, re.S),
+        "scripts": re.findall(r"<script[^>]*>(.*?)</script>", body, re.I | re.S),
+        "forms": re.findall(r"<form[^>]*>.*?</form>", body, re.I | re.S),
+        "links": re.findall(r"""<a[^>]+href=["']([^"']+)["']""", body, re.I),
+        "text": re.sub(r"\s+", " ", html.unescape(text)).strip(),
     }
+
+
+def _parse_response(resp) -> dict:
+    if getattr(resp, "encoding", "utf-8") in (None, "", "ISO-8859-1", "iso-8859-1", "ascii"):
+        resp.encoding = resp.apparent_encoding or "utf-8"
+    body = resp.text
+    original_url = resp.url or ""
+    url = clip_text(original_url, 768)
+    headers = {key.lower(): value for key, value in resp.headers.items()}
+    content_type = headers.get("content-type", "").lower()
+    is_html = "html" in content_type or (
+        not content_type and re.match(r"\s*<(?:!doctype|html|head|body|form)\b", body, re.I)
+    )
+    zones = _extract_zones(body) if is_html else {}
+    text = zones.pop("text", body.strip())
+    selected_text = clip_text(text, 1850)
+    result = {"status": resp.status_code, "url": url}
+    truncated = url != original_url or selected_text != text
+    if selected_text:
+        result["text"] = selected_text
+
+    selected_headers = {}
+    custom = sorted(key for key in headers if key.startswith("x-") and key not in _KEEP_HEADERS)
+    for key in (*_KEEP_HEADERS, *custom):
+        if key not in headers:
+            continue
+        safe_key = clip_text(key, 128)
+        if safe_key != key:
+            truncated = True
+            continue
+        value = clip_text(headers[key], 640 if key in {"set-cookie", "location"} else 320)
+        if json_bytes({**selected_headers, key: value}) > 2200:
+            truncated = True
+            continue
+        selected_headers[key] = value
+        truncated |= value != headers[key]
+    if selected_headers:
+        result["headers"] = selected_headers
+
+    selected_zones = {}
+    for zone, values in zones.items():
+        unique = list(dict.fromkeys(value.strip() for value in values if value.strip()))
+        selected = [clip_text(value, 145) for value in unique[:4]]
+        if selected:
+            selected_zones[zone] = selected
+        truncated |= selected != unique
+    if selected_zones:
+        result["zones"] = selected_zones
+    candidate = flag_in(body) or next(
+        (match for value in headers.values() if (match := flag_in(value))), None,
+    )
+    if candidate:
+        result["flag_found"] = candidate
+    if truncated:
+        result["truncated"] = True
+    return result
+
+
+def request_failure(tool: str, url: str, exc: Exception, *, kind: str) -> dict:
+    safe_url = clip_text(url, 768)
+    data = {"url": safe_url}
+    if safe_url != url:
+        data["truncated"] = True
+    return tool_result(tool, data, kind=kind, error=f"{type(exc).__name__}: {exc}")

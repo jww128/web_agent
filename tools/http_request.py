@@ -3,7 +3,8 @@ import urllib3
 from typing import Annotated,Optional#Annotated为附带额外信息，Optional为选择，即或的含义
 from langchain.tools import tool
 
-from web_agent.tools.compress import _parse_response
+from web_agent.tools.compress import _parse_response, request_failure
+from web_agent.tools.result import tool_result
 
 urllib3.disable_warnings()#屏蔽TLS告警
 
@@ -31,29 +32,10 @@ def http_request(
             timeout=timeout,
             verify=False,#避免验证证书造成报错
         )
-    except requests.exceptions.Timeout:
-        return {
-            "ok":False,
-            "tool":"http_request",
-            "data":{
-                "url":url,
-            },
-            "error":f"请求超时({timeout})秒"
-        }
-    except requests.exceptions.RequestException as e:
-        return {
-            "ok":False,
-            "tool":"http_request",
-            "data":{
-                "url":url,
-            },
-            "error":f"{type(e).__name__}: {e}"
-        }
-
-    data_out=_parse_response(resp)
-    return {
-        "ok":True,
-        "tool":"http_request",
-        "data":data_out,
-        "error":""
-    }
+    except requests.exceptions.Timeout as exc:
+        return request_failure("http_request", url, exc, kind="timeout")
+    except (requests.exceptions.InvalidURL, requests.exceptions.MissingSchema, ValueError) as exc:
+        return request_failure("http_request", url, exc, kind="invalid_argument")
+    except requests.exceptions.RequestException as exc:
+        return request_failure("http_request", url, exc, kind="request_failed")
+    return tool_result("http_request", _parse_response(resp))

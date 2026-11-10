@@ -37,8 +37,6 @@ SYSTEM_PROMPT = """
 3. exploit 阶段：按计划构造 payload 测试（用 raw_http_request 发你构造的请求），
    需要跑脚本用 run_python_in_docker，需要审计源码用 source_reader，需要页面交互用 browser。
 4. 目标 flag 格式为 flag{...} 或 ctfshow{...}，一旦发现立即停止并报告。
-5. 当你对目标的漏洞类型不确定、或连续攻击尝试无进展时，调用 knowledge_retrieve
-   检索相似攻击经验（输入当前情况的描述），再按检索到的利用步骤继续。
 只对授权目标操作。"""
 
 def _non_empty(value: str) -> str:

@@ -94,7 +94,6 @@ def initial(long=False):
 def services(primary, summarizer=None, tools=()):
     return SimpleNamespace(
         model=primary, summarizer=summarizer or Summarizer(),
-        knowledge=SimpleNamespace(recall=lambda *args, **kwargs: []),
         recon_tools=list(tools), exploit_tools=list(tools),
     )
 
@@ -408,7 +407,7 @@ def test_history_tool_uses_config_and_persists_reference_only(tmp_path):
     result = _ContextCompressor(events, Summarizer()).prepare(thread_id="t", state=initial(long=True))
     tool_ = make_history_tool(events)
     schema = tool_.tool_call_schema.model_json_schema()["properties"]
-    assert set(schema) == {"archive_event_id", "message_id"}
+    assert set(schema) == {"archive_event_id", "message_id", "cursor"}
     request = AIMessage(id="request", content="read", tool_calls=[dict(
         id="history-call", name="read_history", args=result.reference.to_dict(),
     )])
@@ -417,14 +416,59 @@ def test_history_tool_uses_config_and_persists_reference_only(tmp_path):
     builder.add_edge("tools", END)
     graph = compile_from_entry(builder, entry_node="tools")
     output = graph.invoke({"messages": [request]}, config=CONFIG)["messages"][-1]
-    assert output.tool_call_id == "history-call" and "ARCHIVED_BODY_" in output.content
+    page = json.loads(output.content)["data"]
+    assert output.tool_call_id == "history-call" and page["section"] == "reply"
+    assert page["next_cursor"] and "ARCHIVED_BODY_" not in output.content
     persistence.event_bridge.recorder.record_message(thread_id="t", message=output.model_copy(update={"id": "recall"}))
     snapshots = [e for e in events.iter_events("t") if e.event_type == EventType.MESSAGE_SNAPSHOT]
     assert len(snapshots) == 1
     saved = events.load_content(snapshots[0])
     assert saved["data"]["content"] == "" and "ARCHIVED_BODY_" not in json.dumps(saved)
     other = graph.invoke({"messages": [request]}, config={"configurable": {"thread_id": "other"}})["messages"][-1]
-    assert json.loads(other.content)["主体消息"]["原文"] is None
+    assert json.loads(other.content)["error_kind"] == "history_unavailable"
+
+
+def test_legacy_knowledge_call_returns_empty_without_advertising_or_injecting(tmp_path):
+    from web_agent.graph import analyze_context
+    from web_agent.main import SYSTEM_PROMPT
+
+    _, persistence, loader = runtime(tmp_path)
+    state = initial()
+    state["findings"] = [{"stage": "analyze", "summary": "legacy knowledge query"}]
+    assert "相关攻击经验" not in analyze_context(state)[-1].content
+    assert "knowledge_retrieve" not in SYSTEM_PROMPT
+    state["messages"].append(AIMessage(id="pending", content="", tool_calls=[
+        {"name": "knowledge_retrieve", "id": "previous-call", "args": {"query": "obsolete"}},
+    ]))
+    primary = Primary([KeyboardInterrupt()])
+    graph = build_graph(persistence=persistence, entry_node="exploit_tool",
+                        settings=ContextSettings(100000, 1000), services=services(primary))
+    with pytest.raises(KeyboardInterrupt):
+        graph.invoke(state, CONFIG)
+    assert all("knowledge_retrieve" not in {tool.name for tool in tools}
+               for tools, _ in primary.bindings)
+    message = loader.load_latest(thread_id="t").to_state()["messages"][-1]
+    assert message.tool_call_id == "previous-call"
+    assert json.loads(message.content)["data"] == {"hits": []}
+
+
+def test_invalid_registered_tool_arguments_are_not_echoed_into_context(tmp_path):
+    from web_agent.tools.http_request import http_request
+
+    _, persistence, loader = runtime(tmp_path)
+    state = initial()
+    state["messages"].append(AIMessage(id="pending", content="", tool_calls=[
+        {"name": "http_request", "id": "bad", "args": {"url": "ARGUMENT_NOISE" * 1500}},
+    ]))
+    primary = Primary([KeyboardInterrupt()])
+    graph = build_graph(persistence=persistence, entry_node="recon_tool",
+                        settings=ContextSettings(200000, 1000), services=services(primary, tools=[http_request]))
+    with pytest.raises(KeyboardInterrupt):
+        graph.invoke(state, CONFIG)
+    result = loader.load_latest(thread_id="t").to_state()["messages"][-1]
+    assert result.tool_call_id == "bad"
+    assert json.loads(result.content)["error_kind"] == "invalid_argument"
+    assert "ARGUMENT_NOISE" not in result.content
 
 
 def test_production_graph_compresses_recalls_and_recovers_after_manual_stop(tmp_path):
@@ -445,7 +489,7 @@ def test_production_graph_compresses_recalls_and_recovers_after_manual_stop(tmp_
     view = loader.load_latest(thread_id="t")
     saved = view.to_state()
     assert view.next_node == "recon"
-    # 召回大段原文后再次达到触发线，可产生下一版合法摘要。
+    # 回查页作为历史引用进入可恢复的运行窗口。
     assert saved["epoch"] >= 1 and summarizer.calls == saved["epoch"]
     assert [m.id for m in saved["messages"][:2]] == ["sys", "task"]
     assert any(isinstance(m, ToolMessage) and m.additional_kwargs.get("history_reference") for m in saved["messages"])
@@ -525,25 +569,27 @@ def test_failed_compression_below_budget_continues_all_primary_stages(tmp_path):
     assert result["epoch"] == 0
 
 
-def test_oversized_recall_is_saved_before_stop_and_not_sent_to_primary(tmp_path):
+def test_large_history_uses_a_bounded_page_and_reaches_next_primary_call(tmp_path):
     events, persistence, loader = runtime(tmp_path)
     def lookup(messages):
         ref_message = next(m for m in messages if "[历史摘要引用]" in m.content)
         ref = json.loads(ref_message.content.splitlines()[1])
         return AIMessage(content="read", tool_calls=[dict(id="large-read", name="read_history", args=ref)])
-    primary, summarizer = Primary([lookup]), Summarizer()
+    primary, summarizer = Primary([lookup, KeyboardInterrupt()]), Summarizer()
     graph = build_graph(
         persistence=persistence, settings=ContextSettings(10000, 1000),
         services=services(primary, summarizer),
     )
-    with pytest.raises(ContextBudgetExceeded):
+    with pytest.raises(KeyboardInterrupt):
         graph.invoke(initial(long=True), CONFIG)
     saved = loader.load_latest(thread_id="t")
-    assert saved.next_node == "context_recon" and len(primary.calls) == 1
+    assert saved.next_node == "recon" and len(primary.calls) == 2
     recalled = saved.to_state()["messages"][-1]
-    assert isinstance(recalled, ToolMessage) and "ARCHIVED_BODY_" in recalled.content
+    assert isinstance(recalled, ToolMessage) and "ARCHIVED_BODY_" not in recalled.content
+    assert json.loads(recalled.content)["data"]["next_cursor"]
+    assert primary.calls[-1][-1].content == recalled.content
     assert recalled.additional_kwargs["history_reference"]
-    # 当前恢复点仅存引用描述符，恢复后仍能读取完整资料。
+    # 当前恢复点仅存引用描述符，恢复后可读取相同的页。
     raw_window = ContextSnapshotStore(events.blob_store).load_with_refs(content_ref=saved.context_ref)
     assert raw_window[-1][0].content == ""
 

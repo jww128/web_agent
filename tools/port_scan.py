@@ -1,9 +1,15 @@
+"""TCP discovery with distinct open, closed, and failed probes."""
+
+import math
 import socket
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from langchain.tools import tool
 
+from web_agent.tools.compress import flag_in
+from web_agent.tools.result import clip_text, tool_result
 DEFAULT_PORTS="21,22,23,25,53,80,110,135,139,143,443,445,993,995,1433,1521,3306,3389,5432,5900,6379,8080,8443,9000"
 KNOWN = {
     21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 80: "http",
@@ -18,88 +24,98 @@ HTTP_PORTS = {80, 443, 8000, 8080, 8443, 8888}
 #{}为集合[]为列表list
 MAX_RESULTS = 20
 
-def _parse_ports(spec:str)->list[int]:
-    ports = []#集合
-    for part in spec.split(","):#将字符串按,划分为集合
-        part = part.strip()#去除空格
-        if not part:
-            continue
-        if "-" in part:
-            a,b=part.split("-",1)#按-拆分的结果序列解包
-            ports.extend(range(int(a),int(b)+1))
-        else:
-            ports.append(int(part))
-    return sorted(set(ports))#set为去重，sorted为排序
+_TOOL = "port_scan"
 
-def _probe(host:str,port:int,timeout:int)->tuple[int | None,str]:#tuple为二元组，即含两个元素的集合
-    """TCP connect 探测：返回 (端口, banner)；未开放返回 (None, '')。"""
+
+def _parse_ports(spec: str) -> list[int]:
+    ports = set()
+    for item in spec.split(","):
+        if not item.strip():
+            continue
+        first, separator, last = item.strip().partition("-")
+        low, high = int(first), int(last if separator else first)
+        if not 1 <= low <= high <= 65535:
+            raise ValueError("端口必须在 1 至 65535，范围起点不得大于终点")
+        ports.update(range(low, high + 1))
+    if not ports:
+        raise ValueError("端口列表为空")
+    return sorted(ports)
+
+
+def _probe(host: str, port: int, timeout: float) -> tuple[str, str]:
     try:
-        #with为创建一个资源，使用完成后自动清理，as为将异常或对象命名
-        with socket.create_connection((host, port), timeout=timeout) as s:
-            s.settimeout(timeout)
-            banner=""
+        with socket.create_connection((host, port), timeout=timeout) as connection:
             try:
-                banner=s.recv(256).decode("utf-8",errors="replace").strip()
-            except Exception:
-                pass
-            if not banner and port in HTTP_PORTS:
-                try:
-                    s.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
-                    banner=s.recv(256).decode("utf-8",errors="replace").strip()
-                except Exception:
-                    pass
-            return port,banner
-    except (socket.timeout,ConnectionRefusedError,OSError):
-        return None,""
+                banner = connection.recv(256)
+                if not banner and port in HTTP_PORTS:
+                    connection.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
+                    banner = connection.recv(256)
+            except OSError:
+                banner = b""
+            return "open", banner.decode("utf-8", errors="replace").strip()
+    except ConnectionRefusedError:
+        return "closed", ""
+    except TimeoutError:
+        return "timeout", ""
+    except OSError:
+        return "network_error", ""
+
 
 @tool
 def port_scan(
-        target:Annotated[str,"扫描目标：IP 或域名（可带协议头），如 10.10.10.1 或 http://xxx.challenge.ctf.show"],
-        ports:Annotated[str,"端口列表，逗号分隔或范围（如 1-1000），默认 CTF 常用端口"]=DEFAULT_PORTS,
-        timeout:Annotated[float,"单个端口连接超时秒数，默认 2"]=2.0,
-        workers: Annotated[int, "并发线程数，默认 50"] = 50,
-)->dict:
-    """
-    纯 Python 端口扫描（不依赖系统 nmap）：发现开放端口、已知服务名、服务 banner。
-    用于侦察目标开放了哪些服务，辅助识别技术栈。
-    """
-    host=target
-    if "://" in host:
-        host=host.split("://")[1].split("/")[0]
+    target: Annotated[str, "授权目标主机名、IP 地址或 URL"],
+    ports: Annotated[str, "端口列表或范围，默认常用端口"] = DEFAULT_PORTS,
+    timeout: Annotated[float, "单个端口连接超时秒数，默认 2"] = 2.0,
+    workers: Annotated[int, "并发线程数，默认 50"] = 50,
+) -> dict:
+    """返回开放端口和有界服务特征，并区分连接被拒与探测失败。"""
+    try:
+        parsed = urlsplit(target if "://" in target else "//" + target)
+        host = parsed.hostname
+        # Unbracketed bare IPv6 does not use URL host parsing.
+        if "://" not in target and target.count(":") >= 2 and not target.startswith("["):
+            host = target
+        if not host or not math.isfinite(timeout) or timeout <= 0 or workers < 1:
+            raise ValueError("目标主机、连接时限或并发数无效")
+        port_list = _parse_ports(ports)
+    except ValueError as exc:
+        return tool_result(_TOOL, {}, kind="invalid_argument", error=str(exc))
 
-    port_list=_parse_ports(ports)
-    if not port_list:
-        return {"ok": False, "tool": "port_scan", "data": {}, "error": "端口列表为空"}
+    try:
+        socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        return tool_result(_TOOL, {}, kind="dns_failed", error=str(exc))
 
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        results=list(ex.map(lambda p:_probe(host,p,timeout),port_list))
-    open_ports=[{
-        "port":p,"protocol":"tcp",
-        "service":KNOWN.get(p,"unknown"),
-        "banner":b[:120]
-    } for p,b in results if p is not None]
-    open_ports=open_ports[:MAX_RESULTS]
+    data = {"ports_scanned": len(port_list), "open_ports": []}
+    counts = {"open": 0, "closed": 0, "timeout": 0, "network_error": 0}
+    try:
+        with ThreadPoolExecutor(max_workers=min(workers, 256, len(port_list))) as pool:
+            outcomes = pool.map(lambda port: _probe(host, port, timeout), port_list)
+            for port, (status, banner) in zip(port_list, outcomes):
+                counts[status] += 1
+                if status != "open":
+                    continue
+                if "flag_found" not in data and (candidate := flag_in(banner)):
+                    data["flag_found"] = candidate
+                if len(data["open_ports"]) < MAX_RESULTS:
+                    row = {"port": port}
+                    if port in KNOWN:
+                        row["service"] = KNOWN[port]
+                    if banner:
+                        row["banner"] = clip_text(banner, 220)
+                        if row["banner"] != banner:
+                            data["truncated"] = True
+                    data["open_ports"].append(row)
+    except (OSError, RuntimeError) as exc:
+        return tool_result(_TOOL, data, kind="scan_failed", error=str(exc))
 
-    if not open_ports:
-        return {
-            "ok": True,
-            "tool": "port_scan",
-            "data": {
-                "target":target,
-                "ports_scanned":len(port_list),
-                "open_ports":[],
-                "truncated":False
-            },
-            "error":""
-        }
-    return {
-        "ok": True,
-        "tool": "port_scan",
-        "data": {
-            "target":target,
-            "ports_scanned":len(port_list),
-            "open_ports":open_ports,
-            "truncated": len([p for p, _ in results if p is not None]) > MAX_RESULTS
-        },
-        "error":""
-    }
+    data["open_count"] = counts["open"]
+    omitted = counts["open"] - len(data["open_ports"])
+    if omitted:
+        data.update(omitted=omitted, truncated=True)
+    if counts["timeout"] or counts["network_error"]:
+        data["probe_errors"] = {key: counts[key] for key in ("timeout", "network_error") if counts[key]}
+        if not counts["open"] and not counts["closed"]:
+            return tool_result(_TOOL, data, kind="probe_failed", error="没有收到可确认的端口状态")
+        data["partial"] = True
+    return tool_result(_TOOL, data)

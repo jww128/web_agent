@@ -1,75 +1,100 @@
-import requests
-import docker
-from typing import Annotated
-from langchain.tools import tool
+"""Execute Python in Docker and report bounded, structured diagnostics."""
 
-docker_client = docker.from_env()
+from typing import Annotated
+
+import docker
+import requests
+from langchain.tools import tool
+from urllib3.exceptions import ReadTimeoutError
+
+from web_agent.tools.compress import flag_in
+from web_agent.tools.result import clip_text, tool_result
+
+_TOOL = "run_python_in_docker"
+_DOCKER_ERRORS = (docker.errors.DockerException, requests.exceptions.RequestException)
+
+
+def _excerpt(text: str, limit: int) -> str:
+    head = clip_text(text, limit)
+    if head == text:
+        return text
+    half = (limit - 24) // 2
+    return clip_text(text, half) + "\n[…省略…]\n" + clip_text(text[::-1], half)[::-1]
+
 
 @tool
 def run_python_in_docker(
-    code: Annotated[str,"需要执行的完整 Python 代码"],
-    network: Annotated[str,"容器网络模式：'none' 断网（默认，安全）/ 'bridge' 可访问外网（需要联网打靶时用）"]="none",
-    timeout: Annotated[int,"执行超过秒数，超时强制终止容器，默认30"]=30,
-)->dict:
-    """
-    在隔离的 python:3.10-slim 容器中运行 Python 代码，返回 stdout/stderr。
-    用于执行模型编写的 exploit / 解码 / 解压 / 分析脚本。
-    """
+    code: Annotated[str, "需要执行的完整 Python 代码"],
+    network: Annotated[str, "容器网络模式，默认 none，可按需用 bridge"] = "none",
+    timeout: Annotated[int, "执行超时秒数，默认 30"] = 30,
+) -> dict:
+    """在隔离的 Python 容器中执行脚本，返回退出状态和关键日志。"""
+    if timeout < 1 or not network:
+        return tool_result(_TOOL, {}, kind="invalid_argument", error="执行时限或容器网络参数无效")
+
     try:
-        container=docker_client.containers.run(
-            image="python:3.10-slim",
-            command=["python","-c",code],
-            detach=True,
-            network_mode=network,
-            mem_limit="512m",
-            remove=False,
-            stdout=True,
-            stderr=True,
+        client = docker.from_env(timeout=10)
+    except _DOCKER_ERRORS as exc:
+        return tool_result(_TOOL, {}, kind="docker_unavailable", error=str(exc))
+
+    container = None
+    data = {}
+    kind, error = None, ""
+    try:
+        container = client.containers.create(
+            image="python:3.10-slim", command=["python", "-c", code],
+            network_mode=network, mem_limit="512m",
         )
-    except docker.errors.ImageNotFound:
-        return {
-            "ok":False,
-            "tool":"run_python_in_docker",
-            "data":{},
-            "error":"镜像 python:3.10-slim 不存在，请先执行 docker pull python:3.10-slim"
-        }
-    except docker.errors.DockerException as e:
-        return {
-            "ok":False,
-            "tool":"run_python_in_docker",
-            "data":{},
-            "error":f"Docker 不可用: {type(e).__name__}: {e}"
-        }
-
-    try:
-        result=container.wait(timeout=timeout)
-    except requests.exceptions.ReadTimeout:
+        container.start()
         try:
-            container.kill()
-        except Exception:
-            pass
-        container.remove()
-        return {
-            "ok":False,
-            "tool":"run_python_in_docker",
-            "data":{
-                "timed_out":True,
-            },
-            "error":f"代码运行超过 {timeout} 秒，已强制终止并清理容器"
-        }
+            status = container.wait(timeout=timeout)
+            exit_code = status.get("StatusCode")
+            data["exit_code"] = exit_code
+            if exit_code != 0:
+                kind, error = "execution_failed", f"退出码 {exit_code}"
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            if not isinstance(exc, requests.exceptions.Timeout) and not any(
+                isinstance(value, ReadTimeoutError) for value in (*exc.args, exc.__cause__, exc.__context__)
+            ):
+                raise
+            kind, error = "timeout", f"代码运行超过 {timeout} 秒"
 
-    stdout = container.logs(stdout=True, stderr=False).decode("utf-8", errors="replace")
-    stderr = container.logs(stdout=False, stderr=True).decode("utf-8", errors="replace")
-    container.remove()
-
-    exit_code=result.get("StatusCode")
-    return {
-        "ok":exit_code == 0,
-        "tool":"run_python_in_docker",
-        "data":{
-            "exit_code":exit_code,
-            "stdout":stdout.strip(),
-            "stderr":stderr.strip(),
-        },
-        "error": "" if exit_code == 0 else f"退出码 {exit_code}",
-    }
+        try:
+            for stream in ("stdout", "stderr"):
+                raw = container.logs(stdout=stream == "stdout", stderr=stream == "stderr")
+                content = raw.decode("utf-8", errors="replace").strip()
+                if content:
+                    shown = _excerpt(content, 3000 if stream == "stdout" else 2200)
+                    data[stream] = shown
+                    if shown != content:
+                        data["truncated"] = True
+                    if "flag_found" not in data and (candidate := flag_in(content)):
+                        data["flag_found"] = candidate
+        except _DOCKER_ERRORS as exc:
+            if kind is None:
+                kind, error = "logs_failed", str(exc)
+            else:
+                data["logs_unavailable"] = True
+    except docker.errors.ImageNotFound:
+        kind, error = "image_missing", "镜像 python:3.10-slim 不存在"
+    except _DOCKER_ERRORS as exc:
+        kind, error = ("execution_failed" if container is not None else "start_failed"), str(exc)
+    finally:
+        try:
+            if container is not None:
+                container.remove(force=True)
+        except _DOCKER_ERRORS as exc:
+            if kind is None:
+                kind, error = "cleanup_failed", str(exc)
+            else:
+                detail = clip_text(str(exc), 384)
+                data["cleanup_error"] = detail
+                if detail != str(exc):
+                    data["truncated"] = True
+        finally:
+            try:
+                client.close()
+            except _DOCKER_ERRORS as exc:
+                if kind is None:
+                    kind, error = "cleanup_failed", str(exc)
+    return tool_result(_TOOL, data, kind=kind, error=error)
