@@ -207,7 +207,8 @@ def main(
             )
 
         status = "完成" if result.get("success", False) else "未完成"
-        print(f"运行结束，任务状态: {status}", flush=True)
+        completed = sum(record["outcome"] == "completed" for record in result.get("round_records", []))
+        print(f"\n运行结束，任务状态: {status} · 已完成大轮 {completed}", flush=True)
         return 0
     except KeyboardInterrupt:
         print("运行已中断，可使用任务 ID 恢复。", file=sys.stderr)

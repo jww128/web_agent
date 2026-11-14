@@ -631,7 +631,7 @@ def test_analysis_stage_can_recall_then_finish_plan_without_idempotency_collisio
     assert all(messages[:2] == state["messages"][:2] for messages in model.calls)
 
 
-def test_analysis_history_batch_cap_and_resume_keep_independent_counts(tmp_path):
+def test_analysis_history_batch_cap_and_resume_keep_independent_counts(tmp_path, capsys):
     events, persistence, loader = runtime(tmp_path)
     state = initial()
     state = apply(state, _ContextCompressor(events, Summarizer()).prepare(thread_id="t", state=state).as_update(state))
@@ -643,8 +643,16 @@ def test_analysis_history_batch_cap_and_resume_keep_independent_counts(tmp_path)
         return build_graph(persistence=persistence, entry_node=entry, settings=settings, services=services(primary))
 
     primary = Primary([draft, KeyboardInterrupt()])
+    # 同一引用会生成相同的 Blob。本用例核对配额和显示，串行执行这些合成回查。
+    config = {**CONFIG, "max_concurrency": 1}
     with pytest.raises(KeyboardInterrupt):
-        factory("analyze", primary).invoke(state, CONFIG)
+        factory("analyze", primary).invoke(state, config)
+    output = capsys.readouterr().out
+    assert output.count("工具  read_history · 完成") == 3
+    assert output.count("工具  read_history · 失败") == 1
+    assert output.index("工具  read_history · 失败") < output.index(
+        "执行前分析 · 第 2 次进入 · 配额 1/5 · 历史回查续轮"
+    )
     view = loader.load_latest(thread_id="t")
     assert view.next_node == "analyze"
     saved = view.to_state()
@@ -663,6 +671,9 @@ def test_analysis_history_batch_cap_and_resume_keep_independent_counts(tmp_path)
     assert record["plan_valid"] and record["review_entries"] == 0
     tool_results = [e for e in events.iter_events("t") if e.event_type == EventType.TOOL_RESULT]
     assert len(tool_results) == 4
+    output = capsys.readouterr().out
+    assert "工具  read_history" not in output
+    assert "执行前分析 · 第 3 次进入 · 配额 2/5" in output
 
 
 def test_legacy_pending_analysis_tool_resumes_with_phase_budget(tmp_path):
@@ -762,6 +773,80 @@ def test_ten_completed_rounds_and_separate_terminal_segment(tmp_path):
     assert [row["review_entries"] for row in records] == [1] * 10 + [0]
     assert all(row["analysis_rounds"] == 2 for row in records)
     assert len(primary.calls) == 54 and loader.load_latest(thread_id="t").next_node is None
+
+
+def test_console_prints_live_titles_official_replies_and_committed_tool_status(tmp_path, monkeypatch, capsys):
+    from web_agent import main as cli
+
+    @tool
+    def local_fixture(value: str) -> str:
+        """Return a synthetic result with either result status."""
+        return json.dumps({"ok": value == "first-argument", "data": "tool-body-marker"})
+
+    parts = []
+
+    def first_recon(messages):
+        parts.append(capsys.readouterr().out)
+        assert parts[-1].endswith("\n侦察 · 1/5\n")
+        return AIMessage(
+            content="first reply\nsecond line",
+            additional_kwargs={"reasoning_content": "private-fixture"},
+            usage_metadata={
+                "input_tokens": 2000, "output_tokens": 100, "total_tokens": 2100,
+                "input_token_details": {"cache_read": 1000, "cache_creation": 10},
+                "output_token_details": {"reasoning": 20},
+            },
+            tool_calls=[
+                dict(id="a", name="local_fixture", args={"value": "first-argument"}),
+                dict(id="b", name="local_fixture", args={"value": "second-argument"}),
+            ],
+        )
+
+    def second_recon(messages):
+        parts.append(capsys.readouterr().out)
+        assert parts[-1].endswith("\n侦察 · 2/5\n")
+        return AIMessage(content=[])
+
+    primary = Primary([
+        first_recon, second_recon,
+        AIMessage(content='{"plan":"draft"}'), AIMessage(content='{"plan":"ready"}'),
+        AIMessage(content="first execution"),
+        AIMessage(content=[
+            {"type": "reasoning", "reasoning": "private-block"},
+            {"type": "text", "text": "review reply"},
+        ]),
+        AIMessage(content="next recon"),
+        AIMessage(content='{"plan":"next draft"}'), AIMessage(content='{"plan":"next ready"}'),
+        AIMessage(content="flag{local_fixture}"),
+    ])
+
+    def factory(*, persistence, entry_node):
+        return build_graph(
+            persistence=persistence, entry_node=entry_node, settings=ContextSettings(100000, 1000),
+            services=services(primary, tools=[local_fixture]),
+        )
+
+    monkeypatch.setattr(cli, "_build_graph", factory)
+    assert cli.main(["local-task", "--tip", ""], runtime_directory=tmp_path) == 0
+    captured = capsys.readouterr()
+    output = "".join([*parts, captured.out])
+    assert "任务 ID:" in output and "python -m web_agent.main --resume" in output
+    assert "输入 2,000 · 输出 100 · 推理 20 token · 缓存命中率 50.0%" in output
+    assert "输入 未知 · 输出 未知 · 推理 未知 token · 缓存命中率 未知" in output
+    assert "回复  first reply\n        second line" in output
+    assert output.count('回复  {"plan":"draft"}') == 1
+    assert output.count('回复  {"plan":"ready"}') == 1
+    assert parts[1].count("工具  local_fixture") == output.count("工具  local_fixture") == 2
+    assert "工具  local_fixture · 完成\n  工具  local_fixture · 失败" in parts[1]
+    assert "执行 · 1/3" in output and "回复  first execution" in output
+    assert "校验 · 未通过 · 即将复盘\n\n执行后复盘 · 1/1" in output
+    assert "回复  review reply\n\n已完成大轮 1/10\n\n侦察 · 1/5" in output
+    assert "校验 · 通过" in output
+    assert "运行结束，任务状态: 完成 · 已完成大轮 1" in output
+    assert all(value not in output for value in (
+        "first-argument", "second-argument", "tool-body-marker", "private-fixture", "private-block", "====",
+    ))
+    assert not captured.err
 
 
 def test_production_overflow_never_calls_primary_and_resume_rechecks_budget(tmp_path):

@@ -1,0 +1,279 @@
+C:\Users\Lenovo\.local\bin\uv.exe run E:/CTF_AGENT/agent/.venv/Scripts/python.exe E:\CTF_AGENT\agent\web_agent\main.py 
+任务目标：http://xebec.cylabacademy.net:47097/
+提示（可留空）：这是一个JavaScript题
+任务 ID: e3a5b5c0222c4b17961fa3fe2d9f0b96
+恢复命令: python -m web_agent.main --resume e3a5b5c0222c4b17961fa3fe2d9f0b96
+
+侦察 · 1/5
+  用量  输入 1,634 · 输出 124 · 推理 6 token · 缓存命中率 86.2%
+  回复  我先对目标进行信息收集。
+  工具  http_request · 完成
+  工具  dirsearch_scan · 完成
+
+侦察 · 2/5
+  用量  输入 2,047 · 输出 157 · 推理 8 token · 缓存命中率 81.3%
+  工具  http_request · 完成
+  工具  http_request · 完成
+
+侦察 · 3/5
+  用量  输入 3,620 · 输出 93 · 推理 24 token · 缓存命中率 42.4%
+  工具  browser · 完成
+
+侦察 · 4/5
+  用量  输入 3,827 · 输出 39 · 推理 0 token · 缓存命中率 50.2%
+  工具  browser · 完成
+
+侦察 · 5/5
+  用量  输入 4,076 · 输出 145 · 推理 68 token · 缓存命中率 84.8%
+  工具  browser · 完成
+
+执行前分析 · 第 1 次进入 · 配额 1/5
+  用量  输入 4,232 · 输出 2,376 · 推理 1,726 token · 缓存命中率 9.1%
+  回复  {"attack_surface":["首页 / 内联 JS 函数 assemble_png(u_in)：16 位输入，每位只能取 0-9（charCodeAt(i)-48）","/bytes 接口：返回 16 列字节流（长度约 860+，疑似被按列旋转打乱的 PNG 文件字节）","jquery-3.3.1.min.js（版本较老，但本页只用了 $.get，暂不作为主入口）","隐藏资源：/.htaccess 返回 403（顺带说明 Apache/Debian）"],"vuln_hypotheses":["客户端逻辑题而非服务端漏洞：bytes 是完整 PNG 文件字节流，数组按 LEN=16 分列，assemble_png 把第 i 列按 shifter_i=(key[i]-48) 行做循环旋转，最后去尾部 0 后 btoa 渲染；默认 key=0000000000000000 时 shifter 全为 0，即原始（错误/打乱）排列，图片不可读","正确 key 可用 PNG 格式的强约束求得：前 8 字节必须是 PNG 签名 137,80,78,71,13,10,26,10 → 直接确定第 0~7 列的 shifter；接下来 IHDR 长度字段(00 00 00 0D)、类型 'IHDR'、IHDR CRC32、后续 IDAT/IEND 块结构与 zlib 解压成功 → 唯一确定第 8~15 列 shifter","还原出的 PNG 图片内（或某个 tEXt/其他块中、或图像文字里）含 flag{...} / ctfshow{...}","可能存在多个解（每列 10 个候选），需用 CRC+zlib 校验或直接渲染肉眼/取块内容排除"],"next_steps":["用 run_python_in_docker 拉取完整 /bytes，记录 N 与 rows=N/16","按 PNG 签名求第 0~7 列 shifter：对每列 i，找 s∈0..9 使 bytes[s*16+i]==sig[i]（记录所有候选）","枚举第 8~15 列候选（0~9），组合校验：bytes[8..11]==00 00 00 0D、bytes[12..15]=='IHDR'、IHDR CRC32 正确、后续块 length/type/CRC 合法、IDAT 可 zlib.decompress → 得到唯一 key","用该 key 重建 result（注意尾部 0 截断规则），写出 reconstructed.png，strings/块解析（tEXt/iTXt/zTXt）找 flag；若 flag 只在图像像素里，则把 PNG base64 用 browser 渲染并做 OCR/放大识别文字","备选：直接在 browser eval 中调用 assemble_png(key) 渲染，read_html/截图确认可读文本，找到 flag{...} 即停止并报告"]}
+
+执行前分析 · 第 2 次进入 · 配额 2/5
+  用量  输入 5,011 · 输出 1,320 · 推理 273 token · 缓存命中率 58.8%
+  回复  {
+          "attack_surface": [
+            "首页 / 的内联 JS 函数 assemble_png(u_in)：输入必须 16 位，每位被当作 0-9 的数字（key.charCodeAt(i)-48 得 shifter）",
+            "/bytes 接口：返回 16 列、按列分块的字节流（约 864 字节，通常对应 54 行），疑似被打乱的完整 PNG 文件字节",
+            "jquery-3.3.1.min.js：页面仅用 $.get，暂不作为主要入口",
+            "/.htaccess 返回 403：说明存在 Apache/Debian，可继续探测 .git、备份文件等，但优先级低"
+          ],
+          "vuln_hypotheses": [
+            "这是客户端逻辑还原题：bytes 是完整 PNG 文件字节，按 LEN=16 分成若干行；assemble_png 用 key[i]-48 作为第 i 列的循环旋转量（行偏移），拼出的 result 再去掉尾部 0 字节，然后渲染为 data:image/png;base64",
+            "默认 key=0000000000000000 时 shifter 全 0（等于原样输出），所以图片损坏不可读；正确 key 由 PNG 格式强约束唯一确定",
+            "第 0~7 列可被 PNG 头签名 137 80 78 71 13 10 26 10 直接确定：找到 s∈0..9，使 bytes[(s*16+i)%N]==sig[i]",
+            "第 8~15 列用后续结构约束求解：IHDR 长度 00 00 00 0D、类型 'IHDR'、宽高合理、IHDR CRC32 校验通过、后续 IDAT 块 length/type/CRC 合法且 zlib.decompress 成功、以 IEND 结束",
+            "flag 位于还原出的 PNG 中：可能画在图像像素里（文字/二维码），也可能藏在 tEXt/iTXt/zTXt 块或 IEND 之后的追加数据中"
+          ],
+          "next_steps": [
+            "用 run_python_in_docker 完整拉取 http://xebec.cylabacademy.net:47097/bytes，按空格切分并转为 int，记录 N 与 rows=N/16",
+            "对 i=0..7 分别枚举 s∈0..9，保留满足 bytes[(s*16+i)%N]==PNG_SIG[i] 的候选（记录全部候选）",
+            "对 i=8..15 枚举候选，做组合剪枝：校验前 33 字节（签名+IHDR length/type/宽高/位深/颜色类型/压缩/过滤/隔行+IHDR CRC32），再逐块解析 length/type/CRC，要求所有 CRC 正确、IDAT 可 zlib.decompress、以 IEND 结束",
+            "按 result[(j*16)+i]=bytes[((j+shifter)*16 % N)+i] 重建字节流，去掉尾部 0 字节，写出 reconstructed.png",
+            "对 reconstructed.png 做：pngcheck 校验；strings 与块解析（tEXt/iTXt/zTXt/zlib 解压）搜索 flag{ 与 ctfshow{；若无则提取像素/放大渲染做 OCR 识别图像文字",
+            "备选交叉验证：在 browser eval 中先 await fetch('/bytes')，再调用 assemble_png(key) 渲染，读取 #Area 的 src 或截图确认可读内容",
+            "一旦匹配 flag{...} 或 ctfshow{...} 立即停止并报告"
+          ],
+          "plan": [
+            "步骤1（数据获取）：run_python_in_docker 请求 /bytes，得到 bytes 数组（N 长度、rows=N/16），确认 16 列结构",
+            "步骤2（列偏移求解）：用 PNG 签名确定第 0~7 列 shifter；用 IHDR 长度/类型/CRC32 + 后续块 CRC + IDAT zlib 解压 + IEND 约束确定第 8~15 列 shifter，得到唯一 16 位数字 key",
+            "步骤3（重建）：按 assemble_png 的逆/正变换重建字节流，去尾部 0，保存 reconstructed.png 并校验可解析",
+            "步骤4（取 flag）：解析 PNG 块（tEXt/iTXt/zTXt）与 strings 搜 flag{/ctfshow{；若图像内藏文字，放大/二值化后 OCR 或用 browser 渲染截图识读",
+            "步骤5（验证）：必要时用 browser eval 调用 assemble_png(key) 渲染确认与离线重建一致，命中 flag 即报告"
+          ]
+        }
+
+执行 · 1/3
+  用量  输入 8,120 · 输出 333 · 推理 77 token · 缓存命中率 23.6%
+  回复  我按计划先完整获取 /bytes 数据，并离线分析结构。
+  工具  run_python_in_docker · 完成
+
+执行 · 2/3
+  用量  输入 9,043 · 输出 1,475 · 推理 1,220 token · 缓存命中率 93.4%
+  回复  PNG 签名的 8 列偏移已唯一确定；接着利用 IHDR 头（长度为 13、类型为“IHDR”）确定其余 8 列。
+  工具  run_python_in_docker · 完成
+
+执行 · 3/3
+  用量  输入 10,736 · 输出 885 · 推理 40 token · 缓存命中率 75.1%
+  工具  run_python_in_docker · 完成
+
+校验 · 未通过 · 即将复盘
+
+执行后复盘 · 1/1
+  用量  输入 9,202 · 输出 1,796 · 推理 499 token · 缓存命中率 0.0%
+  回复  {
+          "phase": "execution_review",
+          "summary": "已通过 PNG 格式约束求解出唯一正确 key，并离线重建出结构合法、CRC 全通过、IDAT 可 zlib 解压的 PNG。尚未在 PNG 块中发现 flag，下一步需要解析图像像素/渲染识读。",
+          "confirmed_findings": {
+            "target": "http://xebec.cylabacademy.net:47097/",
+            "bytes_endpoint": {
+              "url": "http://xebec.cylabacademy.net:47097/bytes",
+              "N": 720,
+              "LEN": 16,
+              "rows": 45,
+              "format": "空格分隔的十进制字节值"
+            },
+            "client_logic": {
+              "function": "assemble_png(u_in)",
+              "key_length": 16,
+              "shifter_rule": "shifter = key.charCodeAt(i) - 48，即每位仅支持数字 0-9",
+              "reconstruction_rule": "result[(j*16)+i] = bytes[(((j+shifter)*16) % N) + i]",
+              "postprocess": "删除 result 尾部所有 0 字节后 btoa 渲染为 data:image/png;base64"
+            },
+            "solved_key": {
+              "value": "0995832166283719",
+              "confidence": "高",
+              "evidence": "重建后 PNG 的 IHDR、IDAT、IEND 三个 chunk 的 CRC32 全部通过，且 IDAT 可被 zlib.decompress 成功解压"
+            },
+            "column_shifters": {
+              "columns_0_to_7": [0, 9, 9, 5, 8, 3, 2, 1],
+              "columns_8_to_15": [6, 6, 2, 8, 3, 7, 1, 9],
+              "ambiguous_candidates_initially": {
+                "col9": [5, 6, 7],
+                "col10": [1, 2, 3]
+              },
+              "resolution": "通过枚举 col9/col10 组合并校验 chunk CRC，确定 col9=6, col10=2"
+            },
+            "reconstructed_png": {
+              "length_bytes": 713,
+              "chunks": [
+                {"type": "IHDR", "length": 13, "crc_ok": true},
+                {"type": "IDAT", "length": 656, "crc_ok": true},
+                {"type": "IEND", "length": 0, "crc_ok": true}
+              ],
+              "ihdr": {
+                "width": 370,
+                "height": 370,
+                "bit_depth": 1,
+                "color_type": 0,
+                "description": "1-bit 灰度 PNG"
+              },
+              "idat_decompressed_raw_length": 17760,
+              "raw_length_check": "(370 像素宽按 1-bit 灰度打包为 47 字节 + 1 字节 filter) * 370 行 = 17760，与解压结果一致",
+              "artifact_paths_if_still_present": [
+                "/tmp/ok.png",
+                "/tmp/ok.b64"
+              ]
+            },
+            "flag_search_status": {
+              "found": false,
+              "searched_locations": [
+                "PNG chunk 结构",
+                "tEXt/iTXt/zTXt 块",
+                "当前已输出的 chunk 列表"
+              ],
+              "note": "重建 PNG 仅含 IHDR、IDAT、IEND，未出现文本类 chunk；flag 很可能绘制在图像像素中，或需进一步视觉/OCR识别"
+            }
+          },
+          "open_questions": [
+            "flag 是否直接以文字形式绘制在 370x370 的 1-bit 灰度图中？",
+            "图像内容是否为二维码、条码、ASCII艺术、旋转/镜像文字或需要放大二值化后才能识别？",
+            "IEND 之后是否存在隐藏追加数据？当前重建长度 713 与 chunk 结构吻合，但仍需显式确认无尾随数据。",
+            "浏览器端用 key=0995832166283719 调用 assemble_png 后渲染结果是否与离线 /tmp/ok.png 完全一致？",
+            "是否存在其他服务端资源（如 /.git、备份文件、源码泄露）可提供额外线索？"
+          ],
+          "next_recon_steps": [
+            "使用 Python PIL 或原生 PNG 解码器读取 /tmp/ok.png 的 1-bit 灰度像素，显式确认 width=370、height=370、每行 filter 类型。",
+            "对图像做放大、反色、二值化、裁剪空白区域，保存多种可视化版本，便于识读文字。",
+            "若图像文字较小，按行扫描像素边界并输出 ASCII art 或连通域分析，尝试直接还原字符。",
+            "在浏览器中 eval：先 await fetch('/bytes') 并设置 bytes，再调用 assemble_png('0995832166283719')，读取 #Area.src 或截图，交叉验证离线重建。",
+            "对重建 PNG 做 strings/binwalk/pngcheck；显式检查文件末尾是否还有 IEND 之后的数据。",
+            "若视觉识别困难，使用 OCR 或对 1-bit 图像按字符切分后识别。",
+            "一旦发现 flag{...} 或 ctfshow{...} 立即停止并报告。"
+          ],
+          "risk_notes": [
+            "当前 key 已通过 CRC 与 zlib 强校验，基本可视为正确；后续重点是取 flag 而非继续爆破 key。",
+            "1-bit 灰度图可能包含很小的文字，直接浏览器截图可能不清晰，建议优先离线像素级处理与放大。"
+          ]
+        }
+
+已完成大轮 1/10
+
+侦察 · 1/5
+  用量  输入 12,418 · 输出 1,187 · 推理 230 token · 缓存命中率 28.9%
+  回复  KEY 已唯一确定（0995832166283719），且重建 PNG 的 CRC/zlib 全通过。现在直接解码像素，用 ASCII 渲染读懂图像内容——这是最后一公里。
+  工具  run_python_in_docker · 失败
+
+侦察 · 2/5
+  用量  输入 13,652 · 输出 785 · 推理 298 token · 缓存命中率 98.4%
+  回复  Python 工具本轮不可用，改用浏览器内 JS 直接完成同样的解码与像素分析。
+  工具  browser · 完成
+
+侦察 · 3/5
+  用量  输入 14,412 · 输出 632 · 推理 397 token · 缓存命中率 86.2%
+  工具  browser · 完成
+
+侦察 · 4/5
+  用量  输入 15,176 · 输出 807 · 推理 585 token · 缓存命中率 87.7%
+  工具  browser · 完成
+
+侦察 · 5/5
+  用量  输入 15,696 · 输出 328 · 推理 86 token · 缓存命中率 88.9%
+  工具  browser · 完成
+
+执行前分析 · 第 1 次进入 · 配额 1/5
+  用量  输入 15,126 · 输出 1,098 · 推理 143 token · 缓存命中率 27.9%
+  回复  {"attack_surface": ["首页 / 内联 JS 函数 assemble_png(u_in)：输入必须 16 位数字，每位作为列旋转量 shifter=(charCodeAt(i)-48)", "/bytes 接口：空格分隔的 720 个字节（16 列 × 45 行），即按列偏移打乱后的 PNG 文件字节", "jquery-3.3.1.min.js：页面仅用于 $.get，未作为攻击入口", "/.htaccess 返回 403：Apache/2.4.68 (Debian)，可作低优先级目录/备份探测方向"], "vuln_hypotheses": ["客户端逻辑还原题：bytes 是按 LEN=16 分列、每列可循环旋转的完整 PNG；正确 key 使重建结果成为合法 PNG", "PNG 结构提供强约束：签名 137 80 78 71 13 10 26 10 唯一确定 col0-7 的 shifter；IHDR(长度13/'IHDR')+IHDR CRC + IDAT CRC + zlib 解压唯一确定 col8-15", "求解出的 key=0995832166283719（列偏移 [0,9,9,5,8,3,2,1,6,6,2,8,3,7,1,9]）；重建 PNG 713 字节，IHDR/IDAT/IEND CRC 全部通过，IDAT zlib 解压得 17760 字节（370x370, 1-bit 灰度，行宽 47+1）", "图像内容不是普通文字，而是 29x29 模块的二维码（含定位角、时序图案），需用 QR 解码器而非 OCR", "flag 不在 PNG 文本块（tEXt/iTXt/zTXt 均不存在），而在二维码载荷中"], "next_steps": ["已完成的验证与利用：浏览器内用 key 重建 data:image/png;base64 → 4 倍无插值放大 canvas → 载入 jsQR 1.4.0（从 cdn.jsdelivr.net 获取源码 eval 注入）→ jsQR(ImageData) 成功识别二维码", "已获得最终结果：二维码载荷 = academy{56ce8f29ac85ec095d7cb66adae78f6b}（binary 已逐字节校验，与明文字符串完全一致）", "收尾：无需进一步服务端攻击；任务命中 flag，停止利用，直接上报该值"], "plan": ["步骤1（已执行/完成）：GET http://xebec.cylabacademy.net:47097/ 抓取内联 JS，确认 assemble_png 的 16 位列旋转逻辑与尾部 0 截断规则", "步骤2（已执行/完成）：GET /bytes 得到 720 字节，N=720、LEN=16、ROWS=45", "步骤3（已执行/完成）：用 PNG 签名确定 col0-7 偏移 [0,9,9,5,8,3,2,1]；用 00 00 00 0D + 'IHDR' 得到 col8-15 候选，再以 IHDR/IDAT CRC32 与 zlib 解压枚举剪枝，唯一解 key=0995832166283719", "步骤4（已执行/完成）：按 result[(j*16)+i]=bytes[((j+s_i)*16 % 720)+i] 重建并去尾部 0，得到 713 字节合法 PNG（IHDR 370x370 1-bit gray，IDAT CRC OK、raw 17760 字节）", "步骤5（已执行/完成）：在 browser 中用同一逻辑生成 data URL，4 倍放大绘制到 canvas，注入 jsQR 1.4.0 解码，得到载荷 academy{56ce8f29ac85ec095d7cb66adae78f6b}", "步骤6（建议的后续/可跳过）：如需交叉验证，可把该 PNG 下载到本地用 zbarimg/pyzbar 二次解码；服务端侧仍可探测 /.git、index.php.bak 等，但当前 flag 已获得，无必要"], "flag": "academy{56ce8f29ac85ec095d7cb66adae78f6b}"}
+
+执行前分析 · 第 2 次进入 · 配额 2/5
+  用量  输入 16,176 · 输出 1,109 · 推理 199 token · 缓存命中率 86.3%
+  回复  {"attack_surface": ["首页 / 内联 JS 函数 assemble_png(u_in)：输入必须为 16 位数字字符串，第 i 位数字按 shifter=(charCodeAt(i)-48) 作为第 i 列的循环旋转行偏移", "/bytes 接口：返回空格分隔的 720 个十进制字节（16 列 × 45 行），即按列旋转打乱后的完整 PNG 字节流", "jquery-3.3.1.min.js：页面仅用于 $.get('bytes')，非主要攻击入口", "/.htaccess 返回 403：存在 Apache/2.4.68 (Debian)，可作低优先级备份/源码泄露探测方向"], "vuln_hypotheses": ["客户端逻辑还原类题目：服务端不校验，正确性完全由 PNG 文件格式约束决定，正确 key 使 result[(j*16)+i]=bytes[((j+shifter_i)*16 % 720)+i] 拼接后成为合法 PNG", "PNG 头签名 137 80 78 71 13 10 26 10 唯一确定第 0-7 列 shifter；00 00 00 0D + 'IHDR' 给出第 8-15 列候选，再由 IHDR/IDAT CRC32 与 zlib 解压成功剪枝，得到唯一 key=0995832166283719（列偏移 [0,9,9,5,8,3,2,1,6,6,2,8,3,7,1,9]）", "还原后为 370x370、1-bit 灰度 PNG（713 字节，IHDR/IDAT/IEND CRC 全部通过，IDAT zlib 解压 17760 字节 = 370×(47+1)），无 tEXt/iTXt/zTXt 块，flag 不在文本块中", "图像内容是含定位角与时序图案的二维码，须用 QR 解码器而非 OCR 识别；jsQR 1.4.0 从 cdn.jsdelivr.net 加载注入后解码成功"], "next_steps": ["【已完成】浏览器内用 key=0995832166283719 重建 data:image/png;base64，4 倍无插值放大到 canvas，注入 jsQR 1.4.0 解码", "【已完成】获得二维码载荷：academy{56ce8f29ac85ec095d7cb66adae78f6b}，binaryData 逐字节与明文字符串一致，双重校验通过", "【可选交叉验证】用 zbarimg/pyzbar 本地二次解码同一张 PNG；或直接访问首页输入该 key 观察 #Area 渲染图", "【收尾】无需继续探测 /.git 等服务端资源，已命中 flag，停止利用并上报", "提示：本次 flag 前缀为 academy{...}（非 flag{}/ctfshow{...}），内容为 32 位 hex"], "plan": ["步骤1（完成）：GET / 抓内联 JS，确认 assemble_png 的 16 位列旋转逻辑与尾部 0 截断规则", "步骤2（完成）：GET /bytes 得 N=720、LEN=16、ROWS=45", "步骤3（完成）：PNG 签名定 col0-7=[0,9,9,5,8,3,2,1]；IHDR length/type 定 col8-15 候选 [6,(5|6|7),(1|2|3),8,3,7,1,9]，用 CRC32+zlib 剪枝得唯一 key 0995832166283719", "步骤4（完成）：重建 713 字节合法 PNG（370x370 1-bit gray），去尾部 0", "步骤5（完成）：浏览器 canvas 4 倍放大 + jsQR 解码，得 academy{56ce8f29ac85ec095d7cb66adae78f6b}"], "flag": "academy{56ce8f29ac85ec095d7cb66adae78f6b}"}
+
+执行 · 1/3
+  用量  输入 18,966 · 输出 571 · 推理 288 token · 缓存命中率 46.6%
+  回复  上一轮的 QR 解码已经拿到了载荷，但按流程我需要用**独立解码器二次验证**，确认不是误读。
+  工具  browser · 完成
+
+执行 · 2/3
+  用量  输入 19,619 · 输出 743 · 推理 110 token · 缓存命中率 99.2%
+  工具  browser · 完成
+
+执行 · 3/3
+  用量  输入 20,216 · 输出 1,027 · 推理 86 token · 缓存命中率 93.7%
+  回复  ## 拿到 flag（双解码器交叉验证通过）
+        
+        ```
+        academy{56ce8f29ac85ec095d7cb66adae78f6b}
+        ```
+        
+        ### 完整解题链条
+        
+        **1. Recon：目标是一个纯客户端 JS 逻辑题**
+        
+        首页只有 595 字节，关键内联脚本：
+        
+        ```js
+        var bytes = [];
+        $.get("bytes", function(resp){ bytes = Array.from(resp.split(" "), x => Number(x)); });
+        
+        function assemble_png(u_in){
+          var LEN = 16, key = "0000000000000000", shifter;
+          if(u_in.length == LEN) key = u_in;
+          var result = [];
+          for(var i = 0; i < LEN; i++){
+            shifter = key.charCodeAt(i) - 48;          // 每位只能是 0-9
+            for(var j = 0; j < (bytes.length / LEN); j++)
+              result[(j*LEN)+i] = bytes[(((j + shifter)*LEN) % bytes.length) + i];
+          }
+          while(result[result.length-1] == 0) result = result.slice(0, result.length-1);
+          document.getElementById("Area").src = "data:image/png;base64," + btoa(...);
+        }
+        ```
+        
+        即：`/bytes` 返回 **720 字节 = 16 列 × 45 行**，被按「列」循环旋转打乱了；key 的 16 位数字就是每列的旋转量。默认全 0 → 原样输出 → 图片不可解。
+        
+        **2. Analyze：用 PNG 格式的强约束反解 key**
+        
+        | 列 | 约束来源 | 解 |
+        |---|---|---|
+        | 0–7 | PNG 签名 `89 50 4E 47 0D 0A 1A 0A` | 0,9,9,5,8,3,2,1（唯一） |
+        | 8–15 | `00 00 00 0D` + `'IHDR'` | 6,{5,6,7},{1,2,3},8,3,7,1,9 |
+        
+        对 col9/col10 的 9 种组合做 CRC32 + zlib 剪枝，只有一种通过：
+        
+        ```
+        key  0995832166283719
+        chunks: IHDR(13,CRC ok) IDAT(656,CRC ok) IEND(0,CRC ok)
+        IHDR: 370x370, bit_depth=1, color_type=0 (1-bit 灰度)
+        IDAT 解压 = 17760 字节 = 370 × (47+1)  ✅ 完全吻合
+        tail after IEND: 0 字节（无隐藏追加数据）
+        无 tEXt/iTXt/zTXt 块 → flag 不在文本块
+        ```
+        
+        **3. Exploit：像素不是文字，是二维码**
+        
+        黑色像素数 41800，包围盒 [40,40]–[329,329]（290×290，正好 29×29 模块 × 10px）。采样后可见完整二维码定位角与时序图案，所以不能用 OCR，必须用 QR 解码器。
+        
+        **4. 双解码器交叉验证**
+        
+        - jsQR 1.4.0（canvas 4× 无插值放大）→ `academy{56ce8f29ac85ec095d7cb66adae78f6b}`，binaryData 逐字节一致
+        - ZXing @zxing/library 0.20.0（`RGBLuminanceSource` + `HybridBinarizer` + `MultiFormatReader`，6× 放大，Canvas 先填白避免 alpha 干扰）→ **同一字符串**，format=11 (QR_CODE)
+        
+        两个独立实现给出完全一致的结果，排除误读。
+        
+        ### 备注
+        该题使用的 flag 前缀是 `academy{...}`（CylabAcademy 平台），并非 `flag{}`/`ctfshow{}`，内容为 32 位小写 hex。全程为客户端逻辑推演 + 离线格式校验，未涉及服务端漏洞利用。
+        
+        **最终 flag：`academy{56ce8f29ac85ec095d7cb66adae78f6b}`**

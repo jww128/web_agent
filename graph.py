@@ -8,7 +8,7 @@ from langgraph.prebuilt import ToolNode
 
 from web_agent.state import RoundRecord, State
 from web_agent.tools.compress import FLAG_RE
-from web_agent.debug_utils import log_model_call,log_tool_call,log_tool_results
+from web_agent.debug_utils import show_model_reply, show_tool_results
 from web_agent.context import active_tool_call, build_context, primary_request
 from web_agent.event_store import EventType
 from web_agent.message_privacy import without_reasoning
@@ -28,6 +28,22 @@ MAX_TIER=10
 MIN_ANALYSIS_ROUNDS = 2
 MAX_ANALYSIS_ROUNDS = 5
 ANALYSIS_HISTORY_LIMIT = 3
+
+
+def model_node_title(stage: str, state: State) -> str:
+    if stage == "recon":
+        return f"侦察 · {state['recon_iteration'] + 1}/{RECON_TIER}"
+    if stage == "exploit":
+        return f"执行 · {state['exploit_iteration'] + 1}/{EXPLOIT_TIER}"
+    progress = state.get("round_progress", {})
+    if progress.get("review_pending"):
+        return "执行后复盘 · 1/1"
+    entries = progress.get("analysis_entries", 0) + 1
+    rounds = progress.get("analysis_rounds", 0)
+    if progress.get("history_pending"):
+        return f"执行前分析 · 第 {entries} 次进入 · 配额 {rounds}/{MAX_ANALYSIS_ROUNDS} · 历史回查续轮"
+    return f"执行前分析 · 第 {entries} 次进入 · 配额 {rounds + 1}/{MAX_ANALYSIS_ROUNDS}"
+
 
 def _load_services(settings):
     # 延迟导入：本地图测试无需初始化模型、知识库或业务工具。
@@ -82,14 +98,6 @@ def _last_model_requested_tools(messages) -> bool:
 def recon_node(state: State, *, model):
     ctx=build_context(state)
     result = model.invoke(ctx)
-    log_model_call("recon",result)
-    print("="*56)
-    log_tool_call(result)
-    print("=" * 56)
-    log_tool_results(state["messages"])
-    print("=" * 56)
-    print(">> recon:", result.content)
-    print("=" * 56)
     return {"messages": [result], "recon_iteration": state["recon_iteration"] + 1}
 
 #侦察路由，
@@ -144,7 +152,6 @@ def analyze_context(state: State):
 
 def analyze_node(state: State, *, model):
     result = model.invoke(analyze_context(state))
-    log_model_call("analyze",result)
     progress = dict(state.get("round_progress", {}))
     has_tools = analysis_has_tools(state)
     if result.tool_calls and (
@@ -179,8 +186,6 @@ def analyze_node(state: State, *, model):
         return update
 
     plan_text = json.dumps(payload, ensure_ascii=False, indent=2)
-    print(result.content)
-    print("=" * 56)
     return {
         "attack_plan":plan_text,
         "findings": [{"stage": "analyze", "summary": plan_text}],  # 追加进 findings
@@ -192,14 +197,6 @@ def analyze_node(state: State, *, model):
 def exploit_node(state: State, *, model):
     ctx=build_context(state)
     result=model.invoke(ctx)
-    log_model_call("exploit",result)
-    print("=" * 56)
-    log_tool_call(result)
-    print("=" * 56)
-    log_tool_results(state["messages"])
-    print("=" * 56)
-    print(">> tool_calls:", [tc["name"] for tc in (result.tool_calls or [])])
-    print("=" * 56)
     return {"messages":[result],"exploit_iteration":state["exploit_iteration"]+1}
 
 #攻击路由
@@ -221,13 +218,6 @@ def verify_node(state: State):
         if hit:
             flag=hit.group(0)
             break
-    if flag:
-        summary = f"[验证通过] 找到 flag: {flag}"
-    else:
-        summary = "[验证] 未找到 flag，最近状态:\n" + "\n".join(
-            f"- {m.__class__.__name__}: {str(m.content)[:150]}" for m in state["messages"][-6:]
-        )
-    print("\n" + "=" * 50 + "\n" + summary + "\n" + "=" * 50)
     tier = state["tier"] + 1
     update = {
         "success": bool(flag),
@@ -236,9 +226,12 @@ def verify_node(state: State):
     }
     if not flag and tier <= MAX_TIER:
         update["round_progress"] = {**state.get("round_progress", {}), "review_pending": True}
+        summary = "未通过 · 即将复盘"
     else:
         record = round_record(state, tier=tier, outcome="success" if flag else "limit")
         update["round_records"] = [*state.get("round_records", []), record]
+        summary = f"通过 · {flag}" if flag else "未通过 · 已达大轮上限"
+    print(f"\n校验 · {summary}", flush=True)
     return update
 
 def loop_router(state: State):
@@ -417,10 +410,12 @@ def build_graph(
                 "history_pending": bool(used),
             },
         }
-        return persistence.commit(
+        committed = persistence.commit(
             thread_id=config["configurable"]["thread_id"], node_name="analyze_tool",
             state_before=state, update=update, next_node_resolver=fixed_next_node("context_analyze"),
         )
+        show_tool_results(committed.get("messages", ()))
+        return committed
 
     def next_recon(state):
         return "context_" + recon_router(state)
@@ -444,6 +439,8 @@ def build_graph(
                     next_node_resolver=fixed_next_node("recon"),
                 )
                 state = {**state, **entry_update}
+                print(f"\n已完成大轮 {pending['tier']}/{MAX_TIER}", flush=True)
+            print(f"\n{model_node_title(stage, state)}", flush=True)
             profile = analysis_profile(state) if stage == "analyze" else stage
             boundary = boundaries[profile]
             pending_reasoning = None
@@ -476,10 +473,23 @@ def build_graph(
                 state_before=state, update=update, next_node_resolver=next_node,
             )
             response = next(message for message in committed["messages"] if isinstance(message, AIMessage))
+            show_model_reply(response)
             if response.tool_calls and isinstance(pending_reasoning, str):
                 live_reasoning[response.id] = pending_reasoning
                 live_by_thread[thread_id] = response.id
             return {**entry_update, **committed}
+        return invoke
+
+    def display_tool_node(node_name, runnable, next_node):
+        commit_tools = wrap_runnable_node(
+            node_name=node_name, node=runnable, persistence=persistence, next_node_resolver=next_node,
+        )
+
+        def invoke(state: State, config: RunnableConfig):
+            update = commit_tools(state, config)
+            show_tool_results(update.get("messages", ()))
+            return update
+
         return invoke
 
     builder.add_node("context_recon", boundaries["recon"].invoke)
@@ -490,17 +500,10 @@ def build_graph(
         "analyze", analyze_node, analysis_next,
     ))
     builder.add_node("exploit", model_node("exploit", exploit_node, fixed_next_node("exploit_tool")))
-    builder.add_node("recon_tool", wrap_runnable_node(
-        node_name="recon_tool", node=tool_node(recon_tools),
-        persistence=persistence,
-        next_node_resolver=next_recon,
-    ))
+    builder.add_node("recon_tool", display_tool_node("recon_tool", tool_node(recon_tools), next_recon))
     builder.add_node("analyze_tool", analyze_tool)
-    builder.add_node("exploit_tool", wrap_runnable_node(
-        node_name="exploit_tool",
-        node=tool_node(exploit_tools, legacy_knowledge=True),
-        persistence=persistence,
-        next_node_resolver=next_exploit,
+    builder.add_node("exploit_tool", display_tool_node(
+        "exploit_tool", tool_node(exploit_tools, legacy_knowledge=True), next_exploit,
     ))
     builder.add_node(
         "verify",
