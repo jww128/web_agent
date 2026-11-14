@@ -141,7 +141,8 @@ class ContextBudgetExceeded(RuntimeError):
 
 
 class ContextBoundary:
-    def __init__(self, *, settings: ContextSettings, persistence: NodePersistence, summarizer, request_builder, tools, stage, extra=None, counter=None):
+    def __init__(self, *, settings: ContextSettings, persistence: NodePersistence, summarizer,
+                 request_builder, tools, stage, extra=None, counter=None, request_profile=None):
         self.settings = settings
         self.persistence = persistence
         self.events = persistence.checkpoint_store.event_store
@@ -156,10 +157,10 @@ class ContextBoundary:
         self.counter = counter
         self.node_name = f"context_{stage}"
         # 配置变化是新的检查操作，不能与旧预算下的停止快照争用同一个幂等键。
-        policy = json.dumps(
-            {**asdict(settings), "input_count_policy": "v3", "local_counter": counter is not None},
-            sort_keys=True, separators=(",", ":"),
-        )
+        policy = {**asdict(settings), "input_count_policy": "v3", "local_counter": counter is not None}
+        if request_profile is not None:
+            policy["request_profile"] = request_profile
+        policy = json.dumps(policy, sort_keys=True, separators=(",", ":"))
         self.commit_name = self.node_name + ":policy-" + hashlib.sha256(policy.encode("utf-8")).hexdigest()
 
     def estimate(self, state):

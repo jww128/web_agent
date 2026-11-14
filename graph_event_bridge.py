@@ -131,6 +131,11 @@ class NodeOutputRecorder:
             f":exploit-{exploit_iteration}"
             f":epoch-{epoch}"
         )
+        if progress := state.get("round_progress"):
+            key += (
+                f":analysis-{progress.get('analysis_entries', 0)}"
+                f":review-{int(progress.get('review_pending', False))}-{progress.get('review_entries', 0)}"
+            )
         if state.get("context_control"):
             # 同一业务计数下，调用前节点也可能合法执行多次（如历史回查循环）。
             digest = hashlib.sha256(json.dumps(

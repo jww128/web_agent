@@ -229,6 +229,29 @@ def merge_environment(
 # Agent State
 # ============================================================
 
+class RoundRecord(TypedDict):
+    tier: int
+    outcome: Literal["completed", "success", "limit"]
+    preceding_recon_entries: int
+    analysis_entries: int
+    analysis_rounds: int
+    history_calls: int
+    plan_valid: bool | None
+    exploit_entries: int
+    review_entries: int
+
+
+class RoundProgress(TypedDict, total=False):
+    analysis_entries: int
+    analysis_rounds: int
+    history_calls: int
+    history_pending: bool
+    plan_valid: bool
+    review_pending: bool
+    review_entries: int
+    pending_record: RoundRecord
+
+
 class State(TypedDict, total=False):
     # -------------------- 任务身份 --------------------
 
@@ -303,6 +326,8 @@ class State(TypedDict, total=False):
     tier: int
     recon_iteration: int
     exploit_iteration: int
+    round_progress: RoundProgress
+    round_records: list[RoundRecord]
 
     findings: Annotated[
         list[dict],
@@ -353,6 +378,8 @@ def make_initial_state(
         "tier": 0,
         "recon_iteration": 0,
         "exploit_iteration": 0,
+        "round_progress": {},
+        "round_records": [],
         "findings": [],
         "attack_plan": "",
     }

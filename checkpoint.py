@@ -33,6 +33,8 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
     "tier",
     "recon_iteration",
     "exploit_iteration",
+    "round_progress",
+    "round_records",
     "findings",
     "attack_plan",
 )

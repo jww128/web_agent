@@ -596,7 +596,8 @@ def test_production_graph_compresses_recalls_and_recovers_after_manual_stop(tmp_
         assert summarizer.calls == calls_before_resume
         assert loader.load_latest(thread_id="t").to_state()["summary_ref"] == saved["summary_ref"]
         return AIMessage(content="done")
-    primary = Primary([resumed_first, AIMessage(content='{"plan":"local"}'), AIMessage(content="flag{local_test_done}")])
+    primary = Primary([resumed_first, AIMessage(content='{"plan":"draft"}'),
+                       AIMessage(content='{"plan":"local"}'), AIMessage(content="flag{local_test_done}")])
     observed = []
     def factory(entry):
         observed.append(entry)
@@ -619,12 +620,148 @@ def test_analysis_stage_can_recall_then_finish_plan_without_idempotency_collisio
     state = apply(state, result.as_update(state))
     request = AIMessage(content="lookup", tool_calls=[dict(id="lookup", name="read_history", args=state["summary_ref"])])
     model = Primary([request, request.model_copy(update={"tool_calls": [dict(id="lookup-again", name="read_history", args=state["summary_ref"])]}),
-                     AIMessage(content='{"plan":"done"}'), AIMessage(content="flag{local_test_done}")])
+                     AIMessage(content='{"plan":"draft"}'), AIMessage(content='{"plan":"done"}'),
+                     AIMessage(content="flag{local_test_done}")])
     graph = build_graph(persistence=persistence, entry_node="analyze", settings=ContextSettings(100000, 1000), services=services(model))
     result = graph.invoke(state, CONFIG)
     assert result["success"] is True and result["attack_plan"]
-    assert len(model.calls) == 4
+    assert len(model.calls) == 5
+    record = result["round_records"][-1]
+    assert (record["analysis_entries"], record["analysis_rounds"], record["history_calls"]) == (4, 2, 2)
     assert all(messages[:2] == state["messages"][:2] for messages in model.calls)
+
+
+def test_analysis_history_batch_cap_and_resume_keep_independent_counts(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    state = initial()
+    state = apply(state, _ContextCompressor(events, Summarizer()).prepare(thread_id="t", state=state).as_update(state))
+    calls = [dict(id=f"page-{i}", name="read_history", args=state["summary_ref"]) for i in range(4)]
+    draft = AIMessage(content="", tool_calls=calls)
+    settings = ContextSettings(100000, 1000)
+
+    def factory(entry, primary):
+        return build_graph(persistence=persistence, entry_node=entry, settings=settings, services=services(primary))
+
+    primary = Primary([draft, KeyboardInterrupt()])
+    with pytest.raises(KeyboardInterrupt):
+        factory("analyze", primary).invoke(state, CONFIG)
+    view = loader.load_latest(thread_id="t")
+    assert view.next_node == "analyze"
+    saved = view.to_state()
+    assert saved["round_progress"]["history_calls"] == 3
+    assert saved["round_progress"]["history_pending"] is True
+    returned = [m for m in saved["messages"] if isinstance(m, ToolMessage)]
+    assert [m.status for m in returned] == ["success", "success", "success", "error"]
+    assert all(m.additional_kwargs.get("history_reference") for m in returned[:3])
+    assert any("page-3" in m.content for m in primary.calls[-1])
+
+    primary = Primary([AIMessage(content='{"plan":"draft"}'), AIMessage(content='{"plan":"complete"}'),
+                       AIMessage(content="flag{local_test_done}")])
+    result = resume_thread(thread_id="t", loader=loader, graph_factory=lambda entry: factory(entry, primary))
+    record = result["round_records"][-1]
+    assert (record["analysis_entries"], record["analysis_rounds"], record["history_calls"]) == (3, 2, 3)
+    assert record["plan_valid"] and record["review_entries"] == 0
+    tool_results = [e for e in events.iter_events("t") if e.event_type == EventType.TOOL_RESULT]
+    assert len(tool_results) == 4
+
+
+def test_legacy_pending_analysis_tool_resumes_with_phase_budget(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+    state = initial()
+    state.pop("round_progress")
+    state.pop("round_records")
+    state = apply(state, _ContextCompressor(events, Summarizer()).prepare(thread_id="t", state=state).as_update(state))
+    state["messages"].append(AIMessage(id="pending", content="", tool_calls=[
+        dict(id="legacy-page", name="read_history", args=state["summary_ref"]),
+    ]))
+    persistence.checkpoint_store.save(
+        thread_id="t", checkpoint_key="old-analysis", state=state, next_node="analyze_tool",
+        context_ref=persistence.context_snapshots.save(messages=state["messages"], thread_id="t"),
+    )
+    primary = Primary([AIMessage(content='{"plan":"draft"}'), AIMessage(content='{"plan":"ready"}'),
+                       AIMessage(content="flag{local_test_done}")])
+
+    def factory(entry):
+        return build_graph(persistence=persistence, entry_node=entry, settings=ContextSettings(100000, 1000),
+                           services=services(primary))
+
+    result = resume_thread(thread_id="t", loader=loader, graph_factory=factory)
+    record = result["round_records"][-1]
+    assert (record["analysis_entries"], record["analysis_rounds"], record["history_calls"]) == (3, 2, 1)
+    assert record["plan_valid"] and any("legacy-page" in m.content for m in primary.calls[0])
+
+
+def test_round_caps_missing_plan_and_review_survive_interruption(tmp_path):
+    events, persistence, loader = runtime(tmp_path)
+
+    @tool
+    def local_fixture() -> str:
+        """Return synthetic evidence."""
+        return "synthetic observation"
+
+    tools = [local_fixture]
+    settings = ContextSettings(200000, 1000)
+
+    def factory(entry, primary):
+        return build_graph(persistence=persistence, entry_node=entry, settings=settings, services=services(primary, tools=tools))
+
+    def tool_request(call_id, name="local_fixture"):
+        return AIMessage(content="", tool_calls=[dict(id=call_id, name=name, args={})])
+
+    first = Primary([
+        *[tool_request(f"recon-{i}") for i in range(5)],
+        *[AIMessage(content='{"plan":""}') for _ in range(4)],
+        tool_request("not-dispatched", "read_history"),
+        *[tool_request(f"execute-{i}") for i in range(3)],
+        KeyboardInterrupt(),
+    ])
+    with pytest.raises(KeyboardInterrupt):
+        factory("recon", first).invoke(initial(), CONFIG)
+    view = loader.load_latest(thread_id="t")
+    saved = view.to_state()
+    assert view.next_node == "analyze" and saved["round_progress"]["review_pending"]
+    assert saved["round_records"] == []
+    assert (saved["recon_iteration"], saved["exploit_iteration"]) == (5, 3)
+    assert saved["round_progress"]["analysis_rounds"] == 5
+    assert saved["attack_plan"] == "" and not saved["round_progress"]["plan_valid"]
+    assert "最后一轮分析" in first.calls[9][-1].content
+    assert not any(getattr(m, "tool_calls", []) for m in first.calls[10])
+    requests = [events.load_content(e) for e in events.iter_events("t") if e.event_type == EventType.MODEL_CALL_STARTED]
+    for request in (requests[9], requests[-1]):
+        stored_request = json.loads(events.blob_store.get_text(request["request_ref"]))
+        assert stored_request["tools"] == []
+    assert all(m[:2] == first.calls[0][:2] for m in first.calls)
+
+    second = Primary([AIMessage(content='{"review":"review evidence"}'), KeyboardInterrupt()])
+    with pytest.raises(KeyboardInterrupt):
+        resume_thread(thread_id="t", loader=loader, graph_factory=lambda entry: factory(entry, second))
+    view = loader.load_latest(thread_id="t")
+    assert view.next_node == "recon"
+    assert len(second.calls) == 2 and "review evidence" in repr(second.calls[1])
+    assert "复盘" in second.calls[0][-1].content
+    assert view.to_state()["round_records"] == [{
+        "tier": 1, "outcome": "completed", "preceding_recon_entries": 5,
+        "analysis_entries": 5, "analysis_rounds": 5, "history_calls": 0,
+        "plan_valid": False, "exploit_entries": 3, "review_entries": 1,
+    }]
+
+
+def test_ten_completed_rounds_and_separate_terminal_segment(tmp_path):
+    _, persistence, loader = runtime(tmp_path)
+    cycle = [
+        AIMessage(content="recon evidence"), AIMessage(content='{"plan":"draft"}'),
+        AIMessage(content='{"plan":"ready"}'), AIMessage(content="execute result"),
+    ]
+    review = AIMessage(content='{"review":"carry forward"}')
+    primary = Primary([*(cycle + [review]) * 10, *cycle])
+    graph = build_graph(persistence=persistence, settings=ContextSettings(200000, 1000), services=services(primary))
+    result = graph.invoke(initial(), {"configurable": {"thread_id": "t"}})
+    records = result["round_records"]
+    assert [row["tier"] for row in records] == list(range(1, 12))
+    assert [row["outcome"] for row in records] == ["completed"] * 10 + ["limit"]
+    assert [row["review_entries"] for row in records] == [1] * 10 + [0]
+    assert all(row["analysis_rounds"] == 2 for row in records)
+    assert len(primary.calls) == 54 and loader.load_latest(thread_id="t").next_node is None
 
 
 def test_production_overflow_never_calls_primary_and_resume_rechecks_budget(tmp_path):
@@ -652,12 +789,13 @@ def test_failed_compression_below_budget_continues_all_primary_stages(tmp_path):
         assert saved["context_control"]["failure_reason"] == "model_failed"
         assert saved["messages"] == state["messages"]
         return AIMessage(content="done")
-    primary = Primary([first, AIMessage(content='{"plan":"local"}'), AIMessage(content="flag{local_test_done}")])
+    primary = Primary([first, AIMessage(content='{"plan":"draft"}'),
+                       AIMessage(content='{"plan":"local"}'), AIMessage(content="flag{local_test_done}")])
     result = build_graph(
         persistence=persistence, settings=ContextSettings(100000, 1000, .001),
         services=services(primary, summarizer),
     ).invoke(state, CONFIG)
-    assert result["success"] is True and len(primary.calls) == 3 and summarizer.calls == 1
+    assert result["success"] is True and len(primary.calls) == 4 and summarizer.calls == 1
     assert all("read_history" in [t.name for t in tools] for tools, _ in primary.bindings)
     assert result["epoch"] == 0
 

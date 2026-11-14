@@ -6,7 +6,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END,StateGraph
 from langgraph.prebuilt import ToolNode
 
-from web_agent.state import State
+from web_agent.state import RoundRecord, State
 from web_agent.tools.compress import FLAG_RE
 from web_agent.debug_utils import log_model_call,log_tool_call,log_tool_results
 from web_agent.context import active_tool_call, build_context, primary_request
@@ -23,8 +23,11 @@ from web_agent.tools.result import compact_invocation_error
 from web_agent._context_compression import SUMMARY_EXTRA
 
 RECON_TIER=5
-EXPLOIT_TIER=5
+EXPLOIT_TIER=3
 MAX_TIER=10
+MIN_ANALYSIS_ROUNDS = 2
+MAX_ANALYSIS_ROUNDS = 5
+ANALYSIS_HISTORY_LIMIT = 3
 
 def _load_services(settings):
     # 延迟导入：本地图测试无需初始化模型、知识库或业务工具。
@@ -87,17 +90,36 @@ def recon_node(state: State, *, model):
     print("=" * 56)
     print(">> recon:", result.content)
     print("=" * 56)
-    return {"messages":[result],"recon_iteration":state["recon_iteration"]+1}
+    return {"messages": [result], "recon_iteration": state["recon_iteration"] + 1}
 
 #侦察路由，
 def recon_router(state: State):
     #若产生工具调用则进行循环直至llm不产生工具调用，及信息收集完毕
-    if _last_model_requested_tools(state["messages"]) and state["recon_iteration"]<=RECON_TIER:
+    if _last_model_requested_tools(state["messages"]) and state["recon_iteration"] < RECON_TIER:
         return "recon"
     return "analyze"
 
 #分析节点用于生成攻击计划
+def analysis_has_tools(state: State) -> bool:
+    progress = state.get("round_progress", {})
+    return (
+        not progress.get("review_pending")
+        and progress.get("history_calls", 0) < ANALYSIS_HISTORY_LIMIT
+        and (progress.get("history_pending")
+             or progress.get("analysis_rounds", 0) < MAX_ANALYSIS_ROUNDS - 1)
+    )
+
+
+def analysis_history_remaining(state: State) -> int:
+    return max(0, ANALYSIS_HISTORY_LIMIT - state.get("round_progress", {}).get("history_calls", 0))
+
+
 def analyze_context(state: State):
+    progress = state.get("round_progress", {})
+    if progress.get("review_pending"):
+        return [*build_context(state), HumanMessage(content=(
+            "请根据当前上下文复盘刚结束的执行阶段。输出 JSON，记录已确认的发现和下一次侦察的待确认事项。"
+        ))]
     recent = "\n".join(
         f"[{m.__class__.__name__}] {str(m.content)[:300]}" for m in state["messages"][-6:]
     )
@@ -108,26 +130,62 @@ def analyze_context(state: State):
     请分析攻击面，只输出 JSON 攻击计划：
     {{"attack_surface": ["可疑入口/参数/文件"], "vuln_hypotheses": ["每个入口对应的漏洞假设"], "next_steps": ["下一步具体探测动作"]}}
     """
-    # 跨题经验留待正式 RAG 接入，此处的分析请求只使用当前任务材料。
-    return [*build_context(state), HumanMessage(content=prompt)]
+    rounds = progress.get("analysis_rounds", 0)
+    next_round = rounds + int(not progress.get("history_pending"))
+    instruction = "请在 JSON 中用非空字符串或非空字符串列表字段 plan 表达可交接的执行计划。"
+    if next_round >= MAX_ANALYSIS_ROUNDS:
+        instruction += "本次是最后一轮分析，请直接输出 JSON 执行计划。"
+    elif next_round < MIN_ANALYSIS_ROUNDS:
+        instruction += "请先整理已有信息，下一轮可继续检查和完善计划。"
+    if analysis_has_tools(state):
+        instruction += f"当前可调用 read_history {analysis_history_remaining(state)} 次，每次分页单独计数。"
+    return [*build_context(state), HumanMessage(content=prompt + "\n" + instruction)]
 
 
 def analyze_node(state: State, *, model):
     result = model.invoke(analyze_context(state))
     log_model_call("analyze",result)
-    if result.tool_calls:
-        return {"messages": [result]}
-    try:
-        plan_text=json.dumps(json.loads(result.content),ensure_ascii=False,indent=2)
-    except Exception:
-        plan_text=result.content
+    progress = dict(state.get("round_progress", {}))
+    has_tools = analysis_has_tools(state)
+    if result.tool_calls and (
+        not has_tools or not any(call["name"] == "read_history" for call in result.tool_calls)
+    ):
+        # 工具未开放时只保留正式回复，避免留下没有对应结果的工具消息组。
+        result = AIMessage(id=result.id, content=result.content, usage_metadata=result.usage_metadata)
+    if progress.pop("review_pending", False):
+        progress["review_entries"] = 1
+        return {"messages": [result], "round_progress": progress}
 
+    update = {"messages": [result], "round_progress": progress}
+    if not progress.get("analysis_entries"):
+        update["attack_plan"] = ""
+    progress["analysis_entries"] = progress.get("analysis_entries", 0) + 1
+    if not progress.pop("history_pending", False):
+        progress["analysis_rounds"] = progress.get("analysis_rounds", 0) + 1
+    progress["plan_valid"] = False
+    if result.tool_calls:
+        return update
+    try:
+        payload = json.loads(result.content)
+    except (TypeError, ValueError):
+        payload = None
+    plan = payload.get("plan") if isinstance(payload, dict) else None
+    progress["plan_valid"] = (
+        isinstance(plan, str) and bool(plan.strip())
+        or isinstance(plan, list) and bool(plan)
+        and all(isinstance(item, str) and item.strip() for item in plan)
+    )
+    if not progress["plan_valid"] or progress["analysis_rounds"] < MIN_ANALYSIS_ROUNDS:
+        return update
+
+    plan_text = json.dumps(payload, ensure_ascii=False, indent=2)
     print(result.content)
     print("=" * 56)
     return {
         "attack_plan":plan_text,
         "findings": [{"stage": "analyze", "summary": plan_text}],  # 追加进 findings
         "messages": [result, SystemMessage(content=f"[攻击计划]\n{plan_text}\n请按此计划利用目标，过程中可灵活调整。")],
+        "round_progress": progress,
     }
 
 #操作节点，用于实施攻击
@@ -151,7 +209,7 @@ def exploit_router(state: State):
         if _search_flag(m.content,FLAG_RE):
             return "verify"
     #工具调用循环直至llm不再产生工具调用，即llm调用完成
-    if _last_model_requested_tools(state["messages"]) and state["exploit_iteration"]<=EXPLOIT_TIER:
+    if _last_model_requested_tools(state["messages"]) and state["exploit_iteration"] < EXPLOIT_TIER:
         return "exploit"
     return "verify"
 
@@ -170,13 +228,39 @@ def verify_node(state: State):
             f"- {m.__class__.__name__}: {str(m.content)[:150]}" for m in state["messages"][-6:]
         )
     print("\n" + "=" * 50 + "\n" + summary + "\n" + "=" * 50)
-    return {"success": bool(flag), "findings": [{"stage": "verify", "flag": flag or "none"}],"tier":state["tier"]+1}
+    tier = state["tier"] + 1
+    update = {
+        "success": bool(flag),
+        "findings": [{"stage": "verify", "flag": flag or "none"}],
+        "tier": tier,
+    }
+    if not flag and tier <= MAX_TIER:
+        update["round_progress"] = {**state.get("round_progress", {}), "review_pending": True}
+    else:
+        record = round_record(state, tier=tier, outcome="success" if flag else "limit")
+        update["round_records"] = [*state.get("round_records", []), record]
+    return update
 
 def loop_router(state: State):
     if state["success"]!=True and state["tier"]<=MAX_TIER:
-        return "retry"
+        return "context_analyze"
     else:
         return END
+
+def round_record(state: State, *, tier, outcome) -> RoundRecord:
+    progress = state.get("round_progress", {})
+    return {
+        "tier": tier,
+        "outcome": outcome,
+        "preceding_recon_entries": state["recon_iteration"],
+        "analysis_entries": progress.get("analysis_entries", 0),
+        "analysis_rounds": progress.get("analysis_rounds", 0),
+        "history_calls": progress.get("history_calls", 0),
+        "plan_valid": progress.get("plan_valid"),
+        "exploit_entries": state["exploit_iteration"],
+        "review_entries": progress.get("review_entries", 0),
+    }
+
 
 def retry_node(state: State):
     """状态更新节点，新一轮开始前：重置小循环计数器 + 注入上轮失败反馈。"""
@@ -189,18 +273,20 @@ def retry_node(state: State):
     return {
         "recon_iteration": 0,  # 重置：新一轮重新计
         "exploit_iteration": 0,  # 重置
+        "round_progress": {"pending_record": round_record(state, tier=state["tier"], outcome="completed")},
         "messages": [SystemMessage(content=feedback)],  # add_messages 自动追加
     }
 
 def verify_checkpoint_next(
         state: State,
 )->str | None:
-    route=loop_router(state)
+    route = loop_router(state)
+    return None if route == END else route
 
-    if route=="retry":
-        return "retry"
 
-    return None
+def history_calls_allowed(state: State):
+    requested = (call["id"] for call in state["messages"][-1].tool_calls if call["name"] == "read_history")
+    return list(requested)[:analysis_history_remaining(state)]
 
 def build_graph(
         *,
@@ -226,15 +312,24 @@ def build_graph(
         "exploit": build_context,
     }
     tool_sets = {"recon": recon_tools, "analyze": analyze_tools, "exploit": exploit_tools}
+    tool_sets["analyze_without_history"] = []
+    requests["analyze_without_history"] = analyze_context
 
-    def request_for(stage):
+    def request_for(profile):
         def build(state):
-            return primary_request(state, requests[stage](state), live_reasoning)
+            return primary_request(
+                state, requests[profile](state), live_reasoning if tool_sets[profile] else {},
+            )
         return build
 
-    def tool_node(tools, *, legacy_knowledge=False):
+    def tool_node(tools, *, legacy_knowledge=False, bounded_history=False):
         def resume_result(request, execute):
             call = request.tool_call
+            if bounded_history and (call["name"] != "read_history" or call["id"] not in history_calls_allowed(request.state)):
+                return ToolMessage(
+                    content="该工具未开放或历史回查配额已用完。",
+                    name=call["name"], tool_call_id=call["id"], status="error",
+                )
             thread_id = request.runtime.config["configurable"]["thread_id"]
             event = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"tool-result:{call['id']}")
             if event is not None:
@@ -266,25 +361,66 @@ def build_graph(
 
     stage_options = {stage: {"thinking": {"type": "enabled"}} for stage in requests}
     stage_options["analyze"]["response_format"] = {"type": "json_object"}
+    stage_options["analyze_without_history"] = stage_options["analyze"]
     models = {
         stage: services.model.bind_tools(
             tool_sets[stage], max_tokens=settings.output_reserve,
         # JSON 模式通过 extra_body 发送，避免 SDK parse 路径要求普通工具 strict=True。
         ).bind(extra_body=stage_options[stage])
-        for stage in requests
+        for stage in ("recon", "analyze", "exploit")
     }
+    models["analyze_without_history"] = services.model.bind(
+        max_tokens=settings.output_reserve, extra_body=stage_options["analyze_without_history"],
+    )
     boundaries = {
-        stage: ContextBoundary(
+        profile: ContextBoundary(
             settings=settings, persistence=persistence, summarizer=services.summarizer,
-            request_builder=request_for(stage), tools=tool_sets[stage], stage=stage,
-            extra=stage_options[stage],
-            counter=model_input_counter(models[stage]),
-        ) for stage in requests
+            request_builder=request_for(profile), tools=tool_sets[profile],
+            stage="analyze" if profile == "analyze_without_history" else profile,
+            extra=stage_options[profile], counter=model_input_counter(models[profile]),
+            request_profile=f"4e-2-4:{profile}" if profile.startswith("analyze") else None,
+        ) for profile in requests
     }
 
+    def analysis_profile(state):
+        return "analyze" if analysis_has_tools(state) else "analyze_without_history"
+
+    def context_analyze(state: State, config: RunnableConfig):
+        return boundaries[analysis_profile(state)].invoke(state, config)
+
     def analysis_next(state):
+        progress = state.get("round_progress", {})
+        if progress.get("review_entries"):
+            return "retry"
         last = state["messages"][-1]
-        return "analyze_tool" if getattr(last, "tool_calls", None) else "context_exploit"
+        if getattr(last, "tool_calls", None):
+            return "analyze_tool"
+        rounds = progress.get("analysis_rounds", 0)
+        if rounds >= MAX_ANALYSIS_ROUNDS or (rounds >= MIN_ANALYSIS_ROUNDS and progress.get("plan_valid")):
+            return "context_exploit"
+        return "context_analyze"
+
+    bounded_history_node = tool_node(analyze_tools, bounded_history=True)
+
+    def analyze_tool(state: State, config: RunnableConfig):
+        used = len(history_calls_allowed(state))
+        update = bounded_history_node.invoke(state, config=config)
+        progress = state.get("round_progress", {})
+        # 旧检查点可能已经提交了工具请求，但尚无独立的分析计数。
+        update = {
+            **update,
+            "round_progress": {
+                **progress,
+                "analysis_entries": progress.get("analysis_entries", 1),
+                "analysis_rounds": progress.get("analysis_rounds", 1),
+                "history_calls": progress.get("history_calls", 0) + used,
+                "history_pending": bool(used),
+            },
+        }
+        return persistence.commit(
+            thread_id=config["configurable"]["thread_id"], node_name="analyze_tool",
+            state_before=state, update=update, next_node_resolver=fixed_next_node("context_analyze"),
+        )
 
     def next_recon(state):
         return "context_" + recon_router(state)
@@ -299,20 +435,31 @@ def build_graph(
         # Python 语法：闭包固定本节点依赖，模型和存储不再保存在跨任务全局变量中。
         def invoke(state: State, config: RunnableConfig):
             thread_id = config["configurable"]["thread_id"]
+            entry_update = {}
+            if stage == "recon" and (pending := state.get("round_progress", {}).get("pending_record")):
+                # 大轮在下一次侦察真正进入时完成，即使这次模型调用随后失败。
+                entry_update = persistence.commit(
+                    thread_id=thread_id, node_name="recon_entry", state_before=state,
+                    update={"round_records": [*state.get("round_records", []), pending], "round_progress": {}},
+                    next_node_resolver=fixed_next_node("recon"),
+                )
+                state = {**state, **entry_update}
+            profile = analysis_profile(state) if stage == "analyze" else stage
+            boundary = boundaries[profile]
             pending_reasoning = None
             class CheckedModel:
                 def invoke(self, messages):
                     nonlocal pending_reasoning
-                    messages = primary_request(state, messages, live_reasoning)
-                    measurement = boundaries[stage].check_actual_request(state, config, messages)
+                    messages = primary_request(state, messages, live_reasoning if tool_sets[profile] else {})
+                    measurement = boundary.check_actual_request(state, config, messages)
                     response = observer.invoke(
-                        call=lambda: models[stage].invoke(messages, config=config),
+                        call=lambda: models[profile].invoke(messages, config=config),
                         messages=messages, thread_id=config["configurable"]["thread_id"],
                         role="primary", stage=stage, epoch=state.get("epoch", 0),
                         summary_ref=state.get("summary_ref"),
                         model_name=getattr(services.model, "model_name", None),
-                        max_output=settings.output_reserve, tools=tool_sets[stage],
-                        extra=boundaries[stage].extra,
+                        max_output=settings.output_reserve, tools=tool_sets[profile],
+                        extra=boundary.extra,
                         estimated_input=measurement.tokens,
                         input_count_method=measurement.method,
                         prefix_length=len(build_context(state)) - len(state["messages"]) + 2,
@@ -328,15 +475,15 @@ def build_graph(
                 thread_id=config["configurable"]["thread_id"], node_name=stage,
                 state_before=state, update=update, next_node_resolver=next_node,
             )
-            if isinstance(pending_reasoning, str):
-                response = next(message for message in committed["messages"] if isinstance(message, AIMessage))
+            response = next(message for message in committed["messages"] if isinstance(message, AIMessage))
+            if response.tool_calls and isinstance(pending_reasoning, str):
                 live_reasoning[response.id] = pending_reasoning
                 live_by_thread[thread_id] = response.id
-            return committed
+            return {**entry_update, **committed}
         return invoke
 
     builder.add_node("context_recon", boundaries["recon"].invoke)
-    builder.add_node("context_analyze", boundaries["analyze"].invoke)
+    builder.add_node("context_analyze", context_analyze)
     builder.add_node("context_exploit", boundaries["exploit"].invoke)
     builder.add_node("recon", model_node("recon", recon_node, fixed_next_node("recon_tool")))
     builder.add_node("analyze", model_node(
@@ -348,11 +495,7 @@ def build_graph(
         persistence=persistence,
         next_node_resolver=next_recon,
     ))
-    builder.add_node("analyze_tool", wrap_runnable_node(
-        node_name="analyze_tool", node=tool_node(analyze_tools),
-        persistence=persistence,
-        next_node_resolver=fixed_next_node("context_analyze"),
-    ))
+    builder.add_node("analyze_tool", analyze_tool)
     builder.add_node("exploit_tool", wrap_runnable_node(
         node_name="exploit_tool",
         node=tool_node(exploit_tools, legacy_knowledge=True),
@@ -391,7 +534,7 @@ def build_graph(
         {"context_recon":"context_recon","context_analyze":"context_analyze"},
     )
     builder.add_conditional_edges("analyze", analysis_next,
-        {"analyze_tool": "analyze_tool", "context_exploit": "context_exploit"})
+        {node: node for node in ("analyze_tool", "context_analyze", "context_exploit", "retry")})
     builder.add_edge("analyze_tool", "context_analyze")
     builder.add_edge("exploit", "exploit_tool")
     builder.add_conditional_edges(
@@ -400,11 +543,11 @@ def build_graph(
     )
     builder.add_conditional_edges(
         "verify", loop_router,
-        {"retry": "retry",END:END},
+        {"context_analyze": "context_analyze", END:END},
     )
     builder.add_edge("retry", "context_recon")
 
     # 兼容旧恢复点：若将要执行模型，先经过新的调用前边界。
-    if entry_node in boundaries:
+    if entry_node in ("recon", "analyze", "exploit"):
         entry_node = "context_" + entry_node
     return compile_from_entry(builder, entry_node=entry_node)

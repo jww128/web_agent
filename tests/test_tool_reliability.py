@@ -33,14 +33,14 @@ def test_two_errors_cannot_skip_verification_at_the_stage_limit():
         ToolMessage(tool_call_id="c", content="fixture"),
     ]
     assert exploit_router({
-        "messages": messages, "exploit_iteration": EXPLOIT_TIER + 1,
+        "messages": messages, "exploit_iteration": EXPLOIT_TIER,
     }) == "verify"
     assert exploit_router({
-        "messages": messages, "exploit_iteration": EXPLOIT_TIER,
+        "messages": messages, "exploit_iteration": EXPLOIT_TIER - 1,
     }) == "exploit"
     messages[-1] = ToolMessage(tool_call_id="c", content="flag{local_fixture}")
     assert exploit_router({
-        "messages": messages, "exploit_iteration": EXPLOIT_TIER,
+        "messages": messages, "exploit_iteration": EXPLOIT_TIER - 1,
     }) == "verify"
 
 
