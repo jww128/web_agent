@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from langchain_core.messages import BaseMessage, message_to_dict
+from web_agent.message_privacy import without_reasoning
 
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.event_store import EventStore, EventType
@@ -163,7 +164,9 @@ class ModelCallRecorder:
             thread_id=thread_id, model_name=model_name, estimated_input=max(estimate, conservative), max_output=max_output,
         )
         refs = []
-        for message in messages:
+        recorded = [without_reasoning(message) for message in messages]
+        redacted = any(before is not after for before, after in zip(messages, recorded))
+        for message in recorded:
             stored = self.codec.to_storage(thread_id=thread_id, message=message)
             ref, _ = self.events.blob_store.put_text(encode(message_to_dict(stored)))
             refs.append(ref)
@@ -177,9 +180,10 @@ class ModelCallRecorder:
                 "epoch": epoch, "summary_ref": summary_ref, "model_requested": model_name,
                 "estimated_input": estimate, "max_output": max_output,
                 "input_count_method": input_count_method or ("utf8-bytes" if estimated_input is None else "provided"),
-                "fixed_prefix_hash": digest([message_to_dict(m) for m in messages[:2]]),
-                "stable_prefix_hash": digest([message_to_dict(m) for m in messages[:prefix_length]]),
-                "request_hash": digest({"messages": [message_to_dict(m) for m in messages], "tools": schemas, "extra": extra}),
+                "fixed_prefix_hash": digest([message_to_dict(m) for m in recorded[:2]]),
+                "stable_prefix_hash": digest([message_to_dict(m) for m in recorded[:prefix_length]]),
+                "request_hash": digest({"messages": [message_to_dict(m) for m in recorded], "tools": schemas, "extra": extra}),
+                **({"reasoning_redacted": True} if redacted else {}),
                 "tools_hash": digest(schemas), "request_ref": request_ref, "budget": reserved,
             },
         )
@@ -206,7 +210,7 @@ class ModelCallRecorder:
         if not isinstance(response, BaseMessage):
             # 不将非标准对象通过 default=str 悄悄写入，started 的预算仍保留。
             raise TypeError("model response must be BaseMessage")
-        response_ref, _ = self.events.blob_store.put_text(encode(message_to_dict(response)))
+        response_ref, _ = self.events.blob_store.put_text(encode(message_to_dict(without_reasoning(response))))
         usage = normalize_usage(response)
         charged = None
         if budget is not None:

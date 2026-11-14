@@ -68,7 +68,7 @@ def wrapper(recall, message_id="current-result"):
     ))
 
 
-def test_history_group_paginates_reasoning_before_results_and_supports_direct_read(tmp_path):
+def test_history_group_paginates_only_reply_and_tool_results(tmp_path):
     _, archives, codec, _, snapshots, *_ = runtime(tmp_path)
     reasoning = "思路\t" * 2600
     tool_output = "证据\r\n" * 4000
@@ -106,9 +106,9 @@ def test_history_group_paginates_reasoning_before_results_and_supports_direct_re
             break
     assert cursor is None
     assert list(dict.fromkeys(page["section"] for page in pages)) == [
-        "reasoning", "reply", "tool_requests", "tool_output",
+        "reply", "tool_output",
     ]
-    assert "".join(page["text"] for page in pages if page["section"] == "reasoning") == reasoning
+    assert pages[0]["text"] == "plan" and reasoning not in json.dumps(pages)
     assert "".join(page["text"] for page in pages if page["reference"]["message_id"] == "ta") == tool_output
     assert pages[-1]["text"] == "second result"
 
@@ -117,6 +117,27 @@ def test_history_group_paginates_reasoning_before_results_and_supports_direct_re
     assert json.loads(direct.content)["data"]["section"] == "tool_output"
     invalid = codec.prepare_page(thread_id="task", reference=target, cursor="0:9999999", tool_call_id="bad")
     assert json.loads(invalid.content)["error_kind"] == "invalid_cursor"
+
+
+def test_saved_legacy_reasoning_page_is_filtered_on_restore(tmp_path):
+    events, archives, codec, _, _, *_ = runtime(tmp_path)
+    _, original = archive(archives, "reply", "visible reply")
+    reference = original.reference.to_dict()
+    raw = json.dumps({"ok": True, "tool": "read_history", "error": "", "data": {
+        "reference": reference, "section": "reasoning", "text": "old-private-sentinel",
+        "next_cursor": "1:0",
+    }})
+    page_ref, _ = events.blob_store.put_text(raw)
+    legacy = ToolMessage(name="read_history", tool_call_id="old", content="", additional_kwargs={
+        "history_reference": reference,
+        "history_view": {"version": 2, "thread_id": "task", "reference": reference,
+                         "cursor": None, "page_ref": page_ref},
+    })
+    restored = codec.prepare(thread_id="task", message=legacy)
+    assert json.loads(restored.content)["data"]["restart_from_first_page"]
+    assert "old-private-sentinel" not in restored.content
+    fresh = codec.prepare_page(thread_id="task", reference=original.reference, cursor=None, tool_call_id="new")
+    assert json.loads(fresh.content)["data"]["text"] == "visible reply"
 
 
 def body_ref(events, event):

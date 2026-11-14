@@ -189,7 +189,7 @@ def test_counter_reads_bound_sdk_tools_and_thinking_options(tmp_path, monkeypatc
     assert recorded[0]["extra_body"]["thinking"]["type"] == "disabled"
 
 
-def test_resumed_deepseek_tool_request_replays_reasoning_and_counts_same_messages(tmp_path, monkeypatch):
+def test_resumed_deepseek_request_uses_evidence_and_counts_same_messages(tmp_path, monkeypatch):
     import httpx
     from web_agent import input_count
     from web_agent.deepseek_chat import DeepSeekToolChat
@@ -227,9 +227,10 @@ def test_resumed_deepseek_tool_request_replays_reasoning_and_counts_same_message
             {"role": "system", "content": "original system"},
             {"role": "user", "content": "original task"},
         ]
-        assert messages[2]["reasoning_content"] == "原文\n  保留空格 "
-        assert messages[3]["reasoning_content"] == messages[5]["reasoning_content"] == ""
-        assert messages[3]["tool_calls"][0]["id"] == messages[4]["tool_call_id"] == "call-1"
+        assert all(m["role"] == "user" and "reasoning_content" not in m for m in messages[2:])
+        assert "ready" in messages[2]["content"] and "原文" not in messages[2]["content"]
+        assert "call-1" in messages[3]["content"] and "call-1" in messages[4]["content"]
+        assert "local result" in messages[4]["content"]
         return httpx.Response(200, json={
             "id": "local-response", "object": "chat.completion", "created": 0, "model": "deepseek-v4-flash",
             "choices": [{"index": 0, "finish_reason": "stop", "message": {
@@ -250,7 +251,7 @@ def test_resumed_deepseek_tool_request_replays_reasoning_and_counts_same_message
             )
         result = resume_thread(thread_id="t", loader=loader, graph_factory=factory)
     assert result["success"] is True
-    assert result["messages"][-1].additional_kwargs["reasoning_content"] == "next"
+    assert "reasoning_content" not in result["messages"][-1].additional_kwargs
 
 
 def test_deepseek_reasoning_replay_is_limited_to_thinking_with_tools(tmp_path):
@@ -360,20 +361,22 @@ def test_overflow_failed_compression_saves_full_snapshot_and_stops(tmp_path):
     assert view.next_node == "context_recon"
     assert restored["messages"] == state["messages"] and restored["summary"] == ""
     assert restored["context_control"]["failure_reason"] == "model_failed"
-    assert model.calls == 1
+    assert model.calls == 2
 
 
-def test_successful_compression_still_over_budget_stops_without_another_attempt(tmp_path):
-    _, persistence, loader = runtime(tmp_path)
+def test_successful_normal_compression_still_over_budget_triggers_emergency(tmp_path, capsys):
+    events, persistence, loader = runtime(tmp_path)
     state, model = initial(long=True), Summarizer()
     state["messages"][-1].content = "RECENT_MUST_REMAIN" * 1000
     node = boundary(persistence, model, ContextSettings(6000, 1000))
-    with pytest.raises(ContextBudgetExceeded):
-        node.invoke(state, CONFIG)
+    node.invoke(state, CONFIG)
     restored = loader.load_latest(thread_id="t").to_state()
-    assert model.calls == 1 and restored["epoch"] == 1
-    assert restored["messages"][-1].content == state["messages"][-1].content
-    assert "old" not in [m.id for m in restored["messages"]]
+    assert model.calls == 2 and restored["epoch"] == 1
+    assert len(restored["messages"]) == 2
+    records = [events.load_content(event) for event in events.iter_events("t")
+               if event.event_type == EventType.CONTEXT_COMPRESSION]
+    assert [record["status"] for record in records] == ["started", "succeeded"]
+    assert records[-1]["fallback_groups"] > 0 and "主模型继续" in capsys.readouterr().out
 
 
 def test_actual_request_guard_catches_dynamic_extra_and_saves_snapshot(tmp_path):
@@ -399,7 +402,7 @@ def test_changed_budget_after_repeated_stop_does_not_collide_with_old_checkpoint
     update = larger.invoke(state, CONFIG)
     assert update["context_control"]["stop_reason"] is None
     assert loader.load_latest(thread_id="t").next_node == "recon"
-    assert model.calls == 1
+    assert model.calls == 2
 
 
 def test_history_tool_uses_config_and_persists_reference_only(tmp_path):
@@ -471,6 +474,96 @@ def test_invalid_registered_tool_arguments_are_not_echoed_into_context(tmp_path)
     assert "ARGUMENT_NOISE" not in result.content
 
 
+def test_reasoning_only_crosses_one_live_tool_request_and_never_reaches_disk(tmp_path):
+    from langchain_core.tools import tool
+
+    events, persistence, _ = runtime(tmp_path)
+
+    @tool
+    def local_fixture() -> str:
+        """Return local test evidence."""
+        return "tool evidence"
+
+    sentinel = "private-ephemeral-reasoning-sentinel"
+    call = AIMessage(
+        content="", additional_kwargs={"reasoning_content": sentinel},
+        tool_calls=[{"name": "local_fixture", "id": "first", "args": {}}],
+    )
+    second = AIMessage(
+        content="", additional_kwargs={"reasoning_content": "second-live-reasoning"},
+        tool_calls=[{"name": "local_fixture", "id": "second", "args": {}}],
+    )
+    primary = Primary([call, second, AIMessage(content="flag{local_done}")])
+    graph = build_graph(persistence=persistence, entry_node="exploit",
+                        settings=ContextSettings(100000, 4096),
+                        services=services(primary, tools=[local_fixture]))
+    result = graph.invoke(initial(), CONFIG)
+    assert result["success"]
+    assert primary.calls[1][-2].additional_kwargs["reasoning_content"] == sentinel
+    assert primary.calls[1][-1].content == "tool evidence"
+    assert all(sentinel not in str(message) for message in primary.calls[2])
+    assert primary.calls[2][-2].additional_kwargs["reasoning_content"] == "second-live-reasoning"
+    assert all("reasoning_content" not in message.additional_kwargs for message in result["messages"])
+    for blob in events.blob_store.root.rglob("*"):
+        if blob.is_file():
+            raw = blob.read_bytes()
+            assert sentinel.encode() not in raw and b"second-live-reasoning" not in raw
+    started = [events.load_content(event) for event in events.iter_events("t")
+               if event.event_type == EventType.MODEL_CALL_STARTED]
+    assert [row.get("reasoning_redacted", False) for row in started] == [False, True, True]
+
+
+def test_resume_reuses_tool_result_recorded_before_checkpoint(tmp_path):
+    from langchain_core.tools import tool
+
+    _, persistence, loader = runtime(tmp_path)
+
+    @tool
+    def local_fixture() -> str:
+        """Tool that must not be called after a saved result exists."""
+        raise AssertionError("completed tool replayed")
+
+    state = initial()
+    state["messages"].append(AIMessage(id="pending", content="", tool_calls=[
+        {"name": "local_fixture", "id": "saved-call", "args": {}},
+    ]))
+    bridge = persistence.event_bridge
+    returned = ToolMessage(name="local_fixture", tool_call_id="saved-call",
+                           content='{"ok":false,"error":"retained evidence"}')
+    output = bridge.normalize_update(thread_id="t", node_name="exploit_tool", state_before=state,
+                                     update={"messages": [returned]})
+    bridge.record_update(thread_id="t", node_name="exploit_tool", state_before=state, update=output)
+    primary = Primary([KeyboardInterrupt()])
+    graph = build_graph(persistence=persistence, entry_node="exploit_tool",
+                        settings=ContextSettings(100000, 4096),
+                        services=services(primary, tools=[local_fixture]))
+    with pytest.raises(KeyboardInterrupt):
+        graph.invoke(state, CONFIG)
+    assert loader.load_latest(thread_id="t").to_state()["messages"][-1].content == returned.content
+    assert "retained evidence" in primary.calls[-1][-1].content
+
+
+def test_emergency_recent_tool_result_is_a_reference_and_original_is_readable(tmp_path):
+    from web_agent._history_archive import _HistoryArchiveStore
+
+    events, persistence, loader = runtime(tmp_path)
+    state = initial()
+    state["messages"].extend([
+        AIMessage(id="last-request", content="", tool_calls=[
+            {"name": "local", "id": "a", "args": {}},
+        ]),
+        ToolMessage(id="last-result", tool_call_id="a", name="local", content="evidence-" * 1800),
+    ])
+    node = boundary(persistence, Summarizer(), ContextSettings(6000, 1000))
+    node.invoke(state, CONFIG)
+    restored = loader.load_latest(thread_id="t").to_state()
+    result = restored["messages"][-1]
+    assert len(restored["messages"]) == 6 and result.tool_call_id == "a"
+    reference = result.additional_kwargs["archived_tool_reference"]
+    assert "evidence-" not in result.content
+    assert _HistoryArchiveStore(events).read(thread_id="t", **reference).message.content == state["messages"][-1].content
+
+
 def test_production_graph_compresses_recalls_and_recovers_after_manual_stop(tmp_path):
     events, persistence, loader = runtime(tmp_path)
     state = initial(long=True)
@@ -538,7 +631,7 @@ def test_production_overflow_never_calls_primary_and_resume_rechecks_budget(tmp_
     events, persistence, loader = runtime(tmp_path)
     state = initial(long=True)
     state["messages"][-1].content = "recent" * 3000
-    primary, summarizer = Primary([]), Summarizer()
+    primary, summarizer = Primary([]), Summarizer(error=RuntimeError("unavailable"))
     def factory(entry):
         return build_graph(persistence=persistence, entry_node=entry, settings=ContextSettings(7000, 1000),
                            services=services(primary, summarizer))
@@ -587,7 +680,7 @@ def test_large_history_uses_a_bounded_page_and_reaches_next_primary_call(tmp_pat
     recalled = saved.to_state()["messages"][-1]
     assert isinstance(recalled, ToolMessage) and "ARCHIVED_BODY_" not in recalled.content
     assert json.loads(recalled.content)["data"]["next_cursor"]
-    assert primary.calls[-1][-1].content == recalled.content
+    assert primary.calls[-1][-1].content.endswith(recalled.content)
     assert recalled.additional_kwargs["history_reference"]
     # 当前恢复点仅存引用描述符，恢复后可读取相同的页。
     raw_window = ContextSnapshotStore(events.blob_store).load_with_refs(content_ref=saved.context_ref)

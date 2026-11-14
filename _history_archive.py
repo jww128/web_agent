@@ -315,7 +315,7 @@ class _HistoryArchiveStore:
             or not all(isinstance(item, dict) for item in entries)
             or not isinstance(prefix, list) or len(prefix) != 2
             or not isinstance(recent, list)
-            or type(keep) is not int or keep < 1
+            or type(keep) is not int or keep < 0
         ):
             raise ValueError("invalid archive index")
         all_ids = [*prefix, *(item.get("message_id") for item in entries), *recent]

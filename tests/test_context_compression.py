@@ -49,6 +49,38 @@ def initial():
     ])
 
 
+def test_batches_keep_previous_summary_and_bound_full_requests(tmp_path):
+    from web_agent.context_runtime import count_for_window
+    from web_agent._summary_batches import SUMMARY_EXTRA
+
+    class IncrementalModel(Model):
+        def invoke(self, messages):
+            self.calls.append(deepcopy(messages))
+            return AIMessage(content=summary(f"intermediate-{len(self.calls)}"))
+
+    model = IncrementalModel()
+    state = initial()
+    state["messages"] = [
+        *state["messages"][:2],
+        *[AIMessage(id=f"batch-{i}", content="evidence" * 700) for i in range(25)],
+        state["messages"][-1],
+    ]
+    state["summary"] = summary("previous-epoch")
+    result = _ContextCompressor(store(tmp_path), model, input_limit=16384).prepare(
+        thread_id="t", state=state, keep_recent=1,
+    )
+    assert result.status == "ready" and result.epoch == 1
+    assert len(model.calls) > 1
+    seen = []
+    for i, call in enumerate(model.calls):
+        assert count_for_window(call, extra=SUMMARY_EXTRA).guard_tokens <= 16384
+        request = json.loads(call[1].content)
+        expected = f"intermediate-{i}" if i else "previous-epoch"
+        assert json.loads(request["existing_summary"])["target_info"] == expected
+        seen.extend(entry["reference"]["message_id"] for entry in request["history"])
+    assert seen == [f"batch-{i}" for i in range(25)]
+
+
 def applied(state, update):
     after = {**state, **{k: v for k, v in update.items() if k != "messages"}}
     after["messages"] = add_messages(state["messages"], update.get("messages", []))
@@ -144,7 +176,8 @@ def test_bad_summary_keeps_state_and_raw_archive(tmp_path, response):
     result = _ContextCompressor(events, model).prepare(thread_id="t", state=state, keep_recent=1)
     assert result.status == "failed" and result.reason == "invalid_summary"
     assert result.as_update(state) == {} and state == original
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2
+    assert len(model.calls[1][1].content) < len(model.calls[0][1].content)
     archived = [e for e in events.iter_events("t") if e.event_type == EventType.MESSAGE_ARCHIVE]
     assert len(archived) == 1
     entry = events.load_content(archived[0])["entries"][0]

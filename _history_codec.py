@@ -21,6 +21,7 @@ from web_agent._history_archive import (
 from web_agent.event_store import EventStore
 from web_agent._history_pages import render_page
 from web_agent.tools.result import RESULT_LIMIT, tool_result
+from web_agent.message_privacy import without_history_reasoning, without_reasoning
 
 
 _VIEW_TAG = "history_view"
@@ -127,7 +128,7 @@ class _HistoryMessageCodec:
                 and _digest(message.content) == descriptor["render_hash"]
             ):
                 # 已生成的内存视图保持不变，不重新探测缺失项或改写正文。
-                return message
+                return without_reasoning(message)
             primary = self._restore_item(thread_id, descriptor["primary"])
             related = [
                 (self._restore_item(thread_id, item), item["further_references"])
@@ -161,14 +162,14 @@ class _HistoryMessageCodec:
                 available.append({
                     "标识": label,
                     "引用": result.reference.to_dict(),
-                    "原文": message_to_dict(result.message),
+                    "原文": message_to_dict(without_reasoning(result.message)),
                     "未展开引用": deepcopy(deeper),
                 })
         # 固定外层结构，不把资料穿插进主体原文。内容、顺序和格式版本可重建。
         content = json.dumps({
             "主体消息": {
                 "引用": primary.reference.to_dict(),
-                "原文": message_to_dict(primary.message) if primary.message is not None else None,
+                "原文": message_to_dict(without_reasoning(primary.message)) if primary.message is not None else None,
             },
             "关联资料": available,
             "缺失项": missing,
@@ -215,14 +216,14 @@ class _HistoryMessageCodec:
             raise ValueError("invalid history page descriptor")
         page_ref = descriptor["page_ref"]
         if isinstance(message.content, str) and page_ref == f"sha256:{_digest(message.content)}":
-            return message
+            return without_reasoning(message)
         result = _reference_stub(message, reference)
         result.additional_kwargs[_VIEW_TAG] = deepcopy(descriptor)
         try:
             content = self.archives.events.blob_store.get_text(page_ref)
             if len(content.encode("utf-8")) > RESULT_LIMIT:
                 raise ValueError("oversized history page")
-            result.content = content
+            result.content = without_history_reasoning(content)
         except (OSError, ValueError):
             result.content = json.dumps(tool_result(
                 "read_history", {}, kind="history_unavailable", error="历史分页内容不可读取",

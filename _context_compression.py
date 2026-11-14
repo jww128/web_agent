@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from langchain_core.messages import (
-    AIMessage, BaseMessage, HumanMessage, SystemMessage, message_to_dict,
+    AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict,
 )
 from langgraph.graph.message import RemoveMessage
 
@@ -26,6 +26,11 @@ from web_agent.context import KEEP, SUMMARY_FIELDS, _plan_message_partition
 from web_agent.event_store import EventRecord, EventStore
 from web_agent.state import State
 from web_agent.model_calls import ModelCallRecorder
+from web_agent.input_count import model_input_counter
+from web_agent.message_privacy import without_reasoning
+from web_agent._summary_batches import (
+    FLASH_CONTEXT, FLASH_OUTPUT, SUMMARY_EXTRA, SummaryBatchError, summarize_batches,
+)
 
 
 _LOG = logging.getLogger(__name__)
@@ -71,11 +76,11 @@ def _validate_summary(raw: object) -> str:
     return _json(parsed)
 
 
-def _fingerprint(state: State, keep_recent: int) -> str:
+def _fingerprint(state: State, keep_recent: int, emergency: bool = False) -> str:
     """绑定窗口版本；模型调用期间调用方改变窗口时禁止提交旧结果。"""
     payload = {
-        "version": 1, "keep_recent": keep_recent,
-        "messages": [message_to_dict(m) for m in state["messages"]],
+        "version": 2, "keep_recent": keep_recent, "emergency": emergency,
+        "messages": [message_to_dict(without_reasoning(m)) for m in state["messages"]],
         "summary": state.get("summary", ""),
         "summary_ref": state.get("summary_ref"), "epoch": state.get("epoch", 0),
     }
@@ -94,11 +99,13 @@ class _CompressionResult:
     removed_ids: tuple[str, ...] = ()
     input_digest: str = ""
     keep_recent: int = KEEP
+    emergency: bool = False
+    tool_references: tuple[tuple[str, _HistoryReference], ...] = ()
 
     def as_update(self, state_before: State) -> dict[str, Any]:
         if self.status != "ready":
             return {}
-        if _fingerprint(state_before, self.keep_recent) != self.input_digest:
+        if _fingerprint(state_before, self.keep_recent, self.emergency) != self.input_digest:
             raise ValueError("compression result belongs to a different window version")
         assert self.reference is not None
         return {
@@ -115,16 +122,20 @@ class _ContextCompressor:
     普通失败返回原因且不重试，KeyboardInterrupt 等操作者停止信号继续传播。
     """
 
-    def __init__(self, events: EventStore, model: _SummaryModel, *, recorder=None, budget=None) -> None:
+    def __init__(self, events: EventStore, model: _SummaryModel, *, recorder=None, budget=None,
+                 input_limit: int = 16384, output_limit: int = 2048) -> None:
         self.events = events
         self.model = model
         self.archives = _HistoryArchiveStore(events)
         self.codec = _HistoryMessageCodec(events)
         self.recorder = recorder or ModelCallRecorder(events)
         self.budget = budget
+        self.input_limit = input_limit
+        self.output_limit = output_limit
+        self.counter = model_input_counter(model)
 
     def prepare(
-        self, *, thread_id: str, state: State, keep_recent: int = KEEP,
+        self, *, thread_id: str, state: State, keep_recent: int = KEEP, emergency: bool = False,
     ) -> _CompressionResult:
         phase = "invalid_state"
         try:
@@ -146,9 +157,9 @@ class _ContextCompressor:
                 _validate_summary(old_summary)
             elif previous_ref is not None:
                 raise ValueError("summary reference requires summary text")
-            if not plan.archive_ids:
+            if not plan.archive_ids and (not emergency or len(messages) == 2):
                 return _CompressionResult("skipped", "nothing_to_compress")
-            digest = _fingerprint(before, keep_recent)
+            digest = _fingerprint(before, keep_recent, emergency)
             by_id = {m.id: m for m in messages}
             prefix = [by_id[mid] for mid in plan.prefix_ids]
             recent = [by_id[mid] for mid in plan.recent_ids]
@@ -160,21 +171,32 @@ class _ContextCompressor:
             phase = "storage_failed"
             archived = self.archives.archive(
                 thread_id=thread_id, archive_key=f"compression-input:{digest}",
-                messages=messages, keep_recent=keep_recent,
+                messages=messages, keep_recent=0 if emergency else keep_recent,
             )
             assert archived is not None
             payload = self.events.load_content(archived)
             refs = []
             history = []
+            tool_references = []
+            recent_ids = set(plan.recent_ids)
+            covered_ids = set((state.get("context_control") or {}).get("compressed_recent_ids", ()))
             for entry in payload["entries"]:
                 ref = (
                     _reference(entry["origin"]) if entry["kind"] == "reference"
                     else _HistoryReference(archived.event_id, entry["message_id"])
                 )
+                original = by_id[entry["message_id"]]
+                existing_tool_ref = original.additional_kwargs.get("archived_tool_reference")
+                if existing_tool_ref is not None:
+                    ref = _reference(existing_tool_ref)
                 if ref not in refs:
                     refs.append(ref)
+                if emergency and isinstance(original, ToolMessage) and original.id in recent_ids:
+                    tool_references.append((original.id, ref))
+                if original.id in covered_ids:
+                    continue
                 # 为本轮资料生成独立视图；更深层仅显示引用，不递归展开。
-                message = self.codec.prepare(thread_id=thread_id, message=by_id[entry["message_id"]])
+                message = without_reasoning(self.codec.prepare(thread_id=thread_id, message=original))
                 history.append({"reference": ref.to_dict(), "message": message_to_dict(message)})
 
             if old_summary and previous_ref is None:
@@ -203,27 +225,9 @@ class _ContextCompressor:
                 summary = message.content
             else:
                 phase = "model_failed"
-                request = [
-                    SystemMessage(content=_INSTRUCTION),
-                    HumanMessage(content=_json({
-                        "task": message_to_dict(prefix[1]),
-                        "existing_summary": old_summary,
-                        "previous_summary_ref": previous_ref.to_dict() if previous_ref else None,
-                        "history": history,
-                    })),
-                ]
-                response = self.recorder.invoke(
-                    call=lambda: self.model.invoke(request), messages=request, thread_id=thread_id,
-                    role="secondary", stage="compression", epoch=epoch,
-                    summary_ref=previous_ref.to_dict() if previous_ref else None,
-                    model_name=getattr(self.model, "model_name", None),
-                    max_output=getattr(self.model, "max_tokens", None), budget=self.budget,
-                    prefix_length=1,
+                summary = old_summary if old_summary and not history else self._summarize(
+                    thread_id, prefix[1], history, old_summary, previous_ref, epoch, emergency,
                 )
-                phase = "invalid_summary"
-                if not isinstance(response, AIMessage) or response.tool_calls or response.invalid_tool_calls:
-                    raise ValueError("summarizer must return text without tool calls")
-                summary = _validate_summary(response.content)
                 phase = "storage_failed"
                 ref = self._save_version(
                     thread_id, digest, prefix, recent, summary, epoch + 1, sources, descriptor,
@@ -231,12 +235,61 @@ class _ContextCompressor:
             return _CompressionResult(
                 "ready", summary=summary, reference=ref, epoch=epoch + 1,
                 removed_ids=plan.archive_ids, input_digest=digest, keep_recent=keep_recent,
+                emergency=emergency, tool_references=tuple(tool_references),
             )
+        except SummaryBatchError as exc:
+            _LOG.warning("context compression failed: %s", str(exc))
+            return _CompressionResult("failed", str(exc))
         except Exception:
             # 不捕获 BaseException：手动停止不应被伪装成一次普通摘要失败。
             # 日志仅记录阶段，避免把大段历史或服务端错误正文复制到日志。
             _LOG.warning("context compression failed: %s", phase)
             return _CompressionResult("failed", phase)
+
+    def _summarize(self, thread_id, task, history, old_summary, previous_ref, epoch, emergency):
+        from web_agent.context_runtime import count_for_window
+
+        source = previous_ref.to_dict() if previous_ref else None
+        instruction = _INSTRUCTION
+        if emergency:
+            instruction += "\n这是紧急压缩。只保留恢复任务所需的简短事实、证据和下一步。"
+
+        def request(batch, previous):
+            return [
+                SystemMessage(content=instruction),
+                HumanMessage(content=_json({"task": message_to_dict(task), "existing_summary": previous,
+                                            "previous_summary_ref": source, "history": batch})),
+            ]
+
+        def measure(messages):
+            return count_for_window(messages, extra=SUMMARY_EXTRA, counter=self.counter)
+
+        def invoke(messages, measurement):
+            max_output = (min(FLASH_OUTPUT, FLASH_CONTEXT - measurement.guard_tokens)
+                          if emergency else self.output_limit)
+            model = self.model.bind(max_tokens=max_output) if callable(getattr(self.model, "bind", None)) else self.model
+            response = self.recorder.invoke(
+                call=lambda: model.invoke(messages), messages=messages, thread_id=thread_id,
+                role="secondary", stage="compression_emergency" if emergency else "compression",
+                epoch=epoch, summary_ref=source, extra=SUMMARY_EXTRA,
+                model_name=getattr(self.model, "model_name", None), max_output=max_output,
+                budget=self.budget, prefix_length=1, estimated_input=measurement.tokens,
+                input_count_method=measurement.method,
+            )
+            if not isinstance(response, AIMessage) or response.tool_calls or response.invalid_tool_calls:
+                raise SummaryBatchError("invalid_summary")
+            if response.response_metadata.get("finish_reason") == "length":
+                raise SummaryBatchError("summary_truncated")
+            try:
+                return _validate_summary(response.content)
+            except (ValueError, RecursionError) as exc:
+                raise SummaryBatchError("invalid_summary") from exc
+
+        return summarize_batches(
+            history, old_summary, make_request=request, measure=measure, invoke=invoke,
+            input_limit=FLASH_CONTEXT - 2048 if emergency else self.input_limit,
+            emergency=emergency,
+        )
 
     def read_summary(self, *, thread_id: str, reference: _HistoryReference) -> BaseMessage:
         """读回主体与直接来源；缺失占位及固定展示由已有 codec 负责。"""

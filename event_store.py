@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 class EventType(StrEnum):
+    CONTEXT_COMPRESSION = "context_compression"
     """
     Python 高级语法：StrEnum
 

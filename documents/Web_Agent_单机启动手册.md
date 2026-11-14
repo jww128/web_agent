@@ -22,16 +22,18 @@ uv --cache-dir '..\.uv-cache' sync --locked --inexact
 
 ## 2. 补齐模型与上下文配置
 
-编辑 `E:\CTF_AGENT\agent\.env`。保留已有的 `DEEPSEEK_API_KEY`，添加或更新以下四项。首次试跑可用这组保守配置。
+编辑 `E:\CTF_AGENT\agent\.env`。保留已有的 `DEEPSEEK_API_KEY`，添加或更新以下配置。首次试跑可用这组默认值。
 
 ```dotenv
 CONTEXT_WINDOW=100000
 CONTEXT_OUTPUT_RESERVE=4096
 CONTEXT_TRIGGER_RATIO=0.8
 COMPRESSION_RETRY_MESSAGES=12
+SUMMARY_MAX_INPUT_TOKENS=16384
+SUMMARY_MAX_OUTPUT_TOKENS=2048
 ```
 
-`CONTEXT_WINDOW` 是本次运行采用的窗口上限，`CONTEXT_OUTPUT_RESERVE` 是预留给输出的 token 数。以上示例可用输入预算为 95,904 token，达到该输入预算的 80% 时尝试压缩。前两项为必填，后两项可使用默认值。当前终端中已有的同名环境变量优先于 `.env`。 [配置模板](E:/CTF_AGENT/agent/web_agent/context.env.example) · [配置校验](E:/CTF_AGENT/agent/web_agent/context_runtime.py:27)
+`CONTEXT_WINDOW` 和 `CONTEXT_OUTPUT_RESERVE` 用于主模型，示例可用输入为 95,904 token，默认到 80% 时尝试压缩。两项 `SUMMARY_MAX_*_TOKENS` 是副模型正常分批的独立预算。正常压缩后仍超过硬上限时，终端会报告紧急压缩及结果。前两项必填，其余可以使用默认值。当前终端里的同名环境变量优先于 `.env`。 [配置模板](E:/CTF_AGENT/agent/web_agent/context.env.example)
 
 检查配置是否读到，命令只打印密钥是否存在。
 

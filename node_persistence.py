@@ -4,6 +4,7 @@ from collections.abc import Callable,Mapping
 from dataclasses import dataclass
 from typing import Any,TypeAlias,cast
 
+from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
 from web_agent.checkpoint import CheckpointStore
@@ -87,7 +88,8 @@ class NodePersistence:
             node_name:str,
             state_before:State,
             update:Mapping[str, Any],
-            next_node_resolver:NextNodeResolver
+            next_node_resolver:NextNodeResolver,
+            window_replacements:tuple[BaseMessage, ...]=(),
     )->dict[str,Any]:
         normalized_update=self.event_bridge.normalize_update(
             thread_id=thread_id,
@@ -101,6 +103,10 @@ class NodePersistence:
             state_before=state_before,
             update=normalized_update,
         )
+        if window_replacements:
+            normalized_update["messages"] = [
+                *normalized_update.get("messages", ()), *window_replacements,
+            ]
 
         structed_state=(
             self.state_projector.apply(

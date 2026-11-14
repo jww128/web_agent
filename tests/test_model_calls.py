@@ -39,7 +39,7 @@ def test_raw_deepseek_cache_fields_override_standardized_values():
     assert normalize_usage(message)["cache_read"] is None
 
 
-def test_started_and_finished_link_usage_response_and_original_blob(tmp_path):
+def test_started_and_finished_link_usage_and_redacted_response_blob(tmp_path):
     events = store(tmp_path)
     response = answer()
     response.id = "provider-response"
@@ -53,7 +53,7 @@ def test_started_and_finished_link_usage_response_and_original_blob(tmp_path):
     assert row["result"]["response_ref"]
     assert "answer" not in str(row)
     assert "answer" in events.blob_store.get_text(row["result"]["response_ref"])
-    assert "local reasoning trace" in events.blob_store.get_text(row["result"]["response_ref"])
+    assert "local reasoning trace" not in events.blob_store.get_text(row["result"]["response_ref"])
     EventRecorder(events).record_message(thread_id="t", message=response)
     snapshot = events.get_latest_event("t", event_type=EventType.MESSAGE_SNAPSHOT)
     assert snapshot.content_ref == row["result"]["response_ref"]

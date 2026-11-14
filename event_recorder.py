@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage,BaseMessage,HumanMessage,SystemMes
 from web_agent.event_store import EventType, EventRecord, EventStore
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.tools.result import tool_failure_kind
+from web_agent.message_privacy import without_reasoning
 
 
 class EventWriter(Protocol):
@@ -61,10 +62,10 @@ class EventRecorder:
     def prepare_message(self, *, thread_id: str, message: BaseMessage) -> BaseMessage:
         """先固定历史展示，再将同一份消息返回运行窗口。"""
         if self.history_codec is not None:
-            return self.history_codec.prepare(thread_id=thread_id, message=message)
+            return without_reasoning(self.history_codec.prepare(thread_id=thread_id, message=message))
         if "history_reference" in message.additional_kwargs or "history_view" in message.additional_kwargs:
             raise ValueError("history reference requires a message codec")
-        return message
+        return without_reasoning(message)
 
     @staticmethod
     def _semantic_content(message: BaseMessage) -> Any:
@@ -306,6 +307,7 @@ class EventRecorder:
                 "tool_call_id": tool_call_id,
                 "tool_name":message.name,
                 "status": "error" if failure_kind else message.status,
+                **({"message_status": message.status} if failure_kind and message.status != "error" else {}),
                 **({"failure_kind": failure_kind} if failure_kind else {}),
             }
         )

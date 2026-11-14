@@ -17,6 +17,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langgraph.graph.message import RemoveMessage
+from web_agent.message_privacy import without_reasoning
 
 KEEP=12
 SUMMARY_FIELDS = ("target_info", "attempts", "leads", "knowledge")
@@ -55,8 +56,8 @@ def _plan_message_partition(
     """
     if type(keep_recent) is not int:
         raise TypeError("keep_recent must be an int")
-    if keep_recent < 1:
-        raise ValueError("keep_recent must be positive")
+    if keep_recent < 0:
+        raise ValueError("keep_recent must be non-negative")
     if not isinstance(messages, Sequence):
         raise TypeError("messages must be a sequence")
 
@@ -170,4 +171,51 @@ def build_context(state)->list:
             )))
     ctx.extend(msgs[2:])
     return ctx
+
+
+def active_tool_call(messages):
+    """The final completed tool batch still waiting for the model to read it."""
+    index = len(messages) - 1
+    while index >= 0 and isinstance(messages[index], ToolMessage):
+        index -= 1
+    if 0 <= index < len(messages) - 1 and isinstance(messages[index], AIMessage):
+        return messages[index]
+    return None
+
+
+def primary_request(state, messages, live_reasoning):
+    """Only the live tool batch travels as assistant/tool protocol messages."""
+    active = active_tool_call(state["messages"])
+    active_id = active.id if active is not None and active.id in live_reasoning else None
+    projected = []
+    active_calls = set()
+    for message in messages:
+        if isinstance(message, AIMessage):
+            if active_id is not None and message.id == active_id:
+                active_calls = {call["id"] for call in message.tool_calls}
+                projected.append(message.model_copy(update={"additional_kwargs": {
+                    **message.additional_kwargs, "reasoning_content": live_reasoning[message.id],
+                }}))
+            else:
+                record = {"reply": message.content}
+                if message.tool_calls:
+                    record["tool_requests"] = message.tool_calls
+                projected.append(HumanMessage(id=message.id, content="[已记录的助手回复]\n" + json.dumps(
+                    record, ensure_ascii=False, separators=(",", ":"),
+                )))
+        elif isinstance(message, ToolMessage):
+            message = without_reasoning(message)
+            if message.tool_call_id in active_calls:
+                active_calls.remove(message.tool_call_id)
+                projected.append(message)
+            else:
+                identity = json.dumps({"tool": message.name, "call_id": message.tool_call_id},
+                                      ensure_ascii=False, separators=(",", ":"))
+                body = message.content if isinstance(message.content, str) else json.dumps(
+                    message.content, ensure_ascii=False, separators=(",", ":"),
+                )
+                projected.append(HumanMessage(id=message.id, content=f"[已记录的工具结果]\n{identity}\n{body}"))
+        else:
+            projected.append(message)
+    return projected
 

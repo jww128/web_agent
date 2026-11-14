@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, messages_from_dict
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END,StateGraph
 from langgraph.prebuilt import ToolNode
@@ -9,7 +9,9 @@ from langgraph.prebuilt import ToolNode
 from web_agent.state import State
 from web_agent.tools.compress import FLAG_RE
 from web_agent.debug_utils import log_model_call,log_tool_call,log_tool_results
-from web_agent.context import build_context
+from web_agent.context import active_tool_call, build_context, primary_request
+from web_agent.event_store import EventType
+from web_agent.message_privacy import without_reasoning
 from web_agent.context_runtime import ContextBoundary, ContextSettings, make_history_tool
 from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
 from web_agent.node_persistence import NodePersistence,fixed_next_node
@@ -18,6 +20,7 @@ from web_agent.model_calls import ModelCallRecorder
 from web_agent.input_count import model_input_counter
 from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
 from web_agent.tools.result import compact_invocation_error
+from web_agent._context_compression import SUMMARY_EXTRA
 
 RECON_TIER=5
 EXPLOIT_TIER=5
@@ -37,7 +40,9 @@ def _load_services(settings):
     from web_agent.tools.sqlmap_scan import sqlmap_scan
     return SimpleNamespace(
         model=DeepSeekToolChat(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
-        summarizer=init_chat_model(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
+        summarizer=init_chat_model(model="deepseek-flash", model_provider="deepseek",
+                                  max_tokens=settings.summary_output_limit, max_retries=0,
+                                  extra_body=SUMMARY_EXTRA),
         recon_tools=[http_request,dirsearch_scan,browser,port_scan],
         exploit_tools=[raw_http_request,http_request,source_reader,run_python_in_docker,browser,sqlmap_scan],
     )
@@ -207,8 +212,11 @@ def build_graph(
     settings = settings or ContextSettings.from_environment()
     services = services or _load_services(settings)
     builder=StateGraph(State)
-    observer = ModelCallRecorder(persistence.checkpoint_store.event_store)
-    history_tool = make_history_tool(persistence.checkpoint_store.event_store)
+    events = persistence.checkpoint_store.event_store
+    observer = ModelCallRecorder(events)
+    history_tool = make_history_tool(events)
+    live_reasoning = {}
+    live_by_thread = {}
     recon_tools = [*services.recon_tools, history_tool]
     exploit_tools = [*services.exploit_tools, history_tool]
     analyze_tools = [history_tool]
@@ -218,18 +226,58 @@ def build_graph(
         "exploit": build_context,
     }
     tool_sets = {"recon": recon_tools, "analyze": analyze_tools, "exploit": exploit_tools}
+
+    def request_for(stage):
+        def build(state):
+            return primary_request(state, requests[stage](state), live_reasoning)
+        return build
+
+    def tool_node(tools, *, legacy_knowledge=False):
+        def resume_result(request, execute):
+            call = request.tool_call
+            thread_id = request.runtime.config["configurable"]["thread_id"]
+            event = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"tool-result:{call['id']}")
+            if event is not None:
+                if event.event_type != EventType.TOOL_RESULT or event.metadata["tool_name"] != call["name"]:
+                    raise ValueError("已记录的工具结果与待处理调用不一致")
+                following = events.iter_events(thread_id, start_sequence=event.sequence + 1,
+                                               end_sequence=event.sequence + 1)
+                snapshot = next(following, None)
+                if (snapshot is not None and snapshot.event_type == EventType.MESSAGE_SNAPSHOT
+                        and snapshot.metadata.get("message_id") == event.metadata["message_id"]):
+                    saved = messages_from_dict([events.load_content(snapshot)])[0]
+                    if isinstance(saved, ToolMessage) and saved.tool_call_id == call["id"]:
+                        return persistence.event_bridge.recorder.prepare_message(thread_id=thread_id, message=saved)
+                content = events.load_content(event)
+                metadata = {}
+                if call["name"] == "read_history" and isinstance(content, dict) and "history_reference" in content:
+                    metadata, content = content, ""
+                return ToolMessage(
+                    id=event.metadata["message_id"], name=call["name"], tool_call_id=call["id"],
+                    content=content, additional_kwargs=metadata,
+                    status=event.metadata.get("message_status") or (
+                        "error" if event.metadata.get("status") == "error" else "success"
+                    ),
+                )
+            if legacy_knowledge:
+                return complete_legacy_knowledge_call(request, execute)
+            return execute(request)
+        return ToolNode(tools, handle_tool_errors=compact_invocation_error, wrap_tool_call=resume_result)
+
+    stage_options = {stage: {"thinking": {"type": "enabled"}} for stage in requests}
+    stage_options["analyze"]["response_format"] = {"type": "json_object"}
     models = {
         stage: services.model.bind_tools(
             tool_sets[stage], max_tokens=settings.output_reserve,
         # JSON 模式通过 extra_body 发送，避免 SDK parse 路径要求普通工具 strict=True。
-        ).bind(**({"extra_body": {"response_format": {"type": "json_object"}}} if stage == "analyze" else {}))
+        ).bind(extra_body=stage_options[stage])
         for stage in requests
     }
     boundaries = {
         stage: ContextBoundary(
             settings=settings, persistence=persistence, summarizer=services.summarizer,
-            request_builder=requests[stage], tools=tool_sets[stage], stage=stage,
-            extra={"response_format": {"type": "json_object"}} if stage == "analyze" else None,
+            request_builder=request_for(stage), tools=tool_sets[stage], stage=stage,
+            extra=stage_options[stage],
             counter=model_input_counter(models[stage]),
         ) for stage in requests
     }
@@ -243,15 +291,21 @@ def build_graph(
 
     def next_exploit(state):
         route = exploit_router(state)
+        if route == "verify" and (active := active_tool_call(state["messages"])):
+            live_reasoning.pop(active.id, None)
         return "context_exploit" if route == "exploit" else route
 
     def model_node(stage, function, next_node):
         # Python 语法：闭包固定本节点依赖，模型和存储不再保存在跨任务全局变量中。
         def invoke(state: State, config: RunnableConfig):
+            thread_id = config["configurable"]["thread_id"]
+            pending_reasoning = None
             class CheckedModel:
                 def invoke(self, messages):
+                    nonlocal pending_reasoning
+                    messages = primary_request(state, messages, live_reasoning)
                     measurement = boundaries[stage].check_actual_request(state, config, messages)
-                    return observer.invoke(
+                    response = observer.invoke(
                         call=lambda: models[stage].invoke(messages, config=config),
                         messages=messages, thread_id=config["configurable"]["thread_id"],
                         role="primary", stage=stage, epoch=state.get("epoch", 0),
@@ -263,12 +317,22 @@ def build_graph(
                         input_count_method=measurement.method,
                         prefix_length=len(build_context(state)) - len(state["messages"]) + 2,
                     )
+                    old_id = live_by_thread.pop(thread_id, None)
+                    live_reasoning.pop(old_id, None)
+                    if isinstance(response, AIMessage) and response.tool_calls:
+                        pending_reasoning = response.additional_kwargs.get("reasoning_content")
+                    return without_reasoning(response)
 
             update = function(state, model=CheckedModel())
-            return persistence.commit(
+            committed = persistence.commit(
                 thread_id=config["configurable"]["thread_id"], node_name=stage,
                 state_before=state, update=update, next_node_resolver=next_node,
             )
+            if isinstance(pending_reasoning, str):
+                response = next(message for message in committed["messages"] if isinstance(message, AIMessage))
+                live_reasoning[response.id] = pending_reasoning
+                live_by_thread[thread_id] = response.id
+            return committed
         return invoke
 
     builder.add_node("context_recon", boundaries["recon"].invoke)
@@ -280,19 +344,18 @@ def build_graph(
     ))
     builder.add_node("exploit", model_node("exploit", exploit_node, fixed_next_node("exploit_tool")))
     builder.add_node("recon_tool", wrap_runnable_node(
-        node_name="recon_tool", node=ToolNode(recon_tools, handle_tool_errors=compact_invocation_error),
+        node_name="recon_tool", node=tool_node(recon_tools),
         persistence=persistence,
         next_node_resolver=next_recon,
     ))
     builder.add_node("analyze_tool", wrap_runnable_node(
-        node_name="analyze_tool", node=ToolNode(analyze_tools, handle_tool_errors=compact_invocation_error),
+        node_name="analyze_tool", node=tool_node(analyze_tools),
         persistence=persistence,
         next_node_resolver=fixed_next_node("context_analyze"),
     ))
     builder.add_node("exploit_tool", wrap_runnable_node(
         node_name="exploit_tool",
-        node=ToolNode(exploit_tools, handle_tool_errors=compact_invocation_error,
-                      wrap_tool_call=complete_legacy_knowledge_call),
+        node=tool_node(exploit_tools, legacy_knowledge=True),
         persistence=persistence,
         next_node_resolver=next_exploit,
     ))

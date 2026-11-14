@@ -5,6 +5,7 @@ from typing import Any, TYPE_CHECKING
 from langchain_core.messages import BaseMessage,RemoveMessage,message_to_dict,messages_from_dict
 
 from web_agent.event_store import BlobStore
+from web_agent.message_privacy import without_reasoning
 
 if TYPE_CHECKING:
     from web_agent._history_codec import _HistoryMessageCodec
@@ -67,7 +68,7 @@ class ContextSnapshotStore:
                     raise ValueError("expanded history reference requires a message codec")
             elif "history_view" in message.additional_kwargs:
                 raise ValueError("history view requires a history reference")
-            stored.append(message)
+            stored.append(without_reasoning(message))
         serialized=[
             _encode(message_to_dict(message))
             for message in stored
@@ -100,8 +101,8 @@ class ContextSnapshotStore:
         if history_codec is not None:
             if not isinstance(thread_id, str) or not thread_id:
                 raise ValueError("history codec requires a thread_id")
-            return [history_codec.prepare(thread_id=thread_id, message=message) for message in messages]
-        return messages
+            messages = [history_codec.prepare(thread_id=thread_id, message=message) for message in messages]
+        return [without_reasoning(message) for message in messages]
 
     def load_with_refs(
             self,

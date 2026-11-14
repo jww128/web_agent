@@ -213,10 +213,11 @@ def test_partition_invariants_at_every_possible_cut(include_pending):
         assert set(ids(pending_group)).issubset(plan.recent_ids)
 
 
-@pytest.mark.parametrize("keep_recent", [0, -1])
-def test_non_positive_recent_count_is_rejected(keep_recent):
-    with pytest.raises(ValueError, match="positive"):
-        _plan_message_partition(prefix(), keep_recent=keep_recent)
+def test_zero_recent_archives_complete_history_and_rejects_negative():
+    with pytest.raises(ValueError, match="non-negative"):
+        _plan_message_partition(prefix(), keep_recent=-1)
+    messages = prefix() + process_messages(3)
+    assert _plan_message_partition(messages, keep_recent=0).archive_ids == tuple(ids(messages[2:]))
 
 
 @pytest.mark.parametrize("keep_recent", [True, 1.5, "12", None])
