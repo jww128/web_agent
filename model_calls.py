@@ -13,8 +13,8 @@ import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 
-from langchain_core.messages import BaseMessage, message_to_dict
-from web_agent.message_privacy import without_reasoning
+from langchain_core.messages import AIMessage, BaseMessage, message_to_dict
+from web_agent.message_privacy import without_reasoning, without_unparsed_tool_calls
 
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.event_store import EventStore, EventType
@@ -210,7 +210,9 @@ class ModelCallRecorder:
         if not isinstance(response, BaseMessage):
             # 不将非标准对象通过 default=str 悄悄写入，started 的预算仍保留。
             raise TypeError("model response must be BaseMessage")
-        response_ref, _ = self.events.blob_store.put_text(encode(message_to_dict(without_reasoning(response))))
+        invalid_call_count = len(response.invalid_tool_calls) if isinstance(response, AIMessage) else 0
+        recorded_response = without_reasoning(without_unparsed_tool_calls(response))
+        response_ref, _ = self.events.blob_store.put_text(encode(message_to_dict(recorded_response)))
         usage = normalize_usage(response)
         charged = None
         if budget is not None:
@@ -227,6 +229,7 @@ class ModelCallRecorder:
                 "input_estimate_error": estimate - usage["input_tokens"] if usage["input_tokens"] is not None else None,
                 "estimate_to_actual_ratio": estimate / usage["input_tokens"] if usage["input_tokens"] else None,
                 "finish_reason": response.response_metadata.get("finish_reason"),
+                **({"invalid_tool_call_count": invalid_call_count} if invalid_call_count else {}),
                 "charged_upper_cny": str(charged) if charged is not None else None,
             },
         )

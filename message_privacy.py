@@ -5,6 +5,16 @@ import json
 from langchain_core.messages import AIMessage, ToolMessage
 
 
+def without_unparsed_tool_calls(message):
+    """Keep parsed calls and discard the SDK's raw and unparseable call fields."""
+    if not isinstance(message, AIMessage):
+        return message
+    if not message.invalid_tool_calls and "tool_calls" not in message.additional_kwargs:
+        return message
+    extra = {key: value for key, value in message.additional_kwargs.items() if key != "tool_calls"}
+    return message.model_copy(update={"additional_kwargs": extra, "invalid_tool_calls": []})
+
+
 def without_reasoning(message):
     if isinstance(message, AIMessage) and "reasoning_content" in message.additional_kwargs:
         extra = {key: value for key, value in message.additional_kwargs.items()

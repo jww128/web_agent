@@ -1,0 +1,82 @@
+C:\Users\Lenovo\.local\bin\uv.exe run E:/CTF_AGENT/agent/.venv/Scripts/python.exe E:\CTF_AGENT\agent\web_agent\main.py 
+任务目标：https://0259db38-0d08-4e86-8662-d2ccb448168d.challenge.ctf.show/
+提示（可留空）：SSRF绕过
+任务 ID: 41101892d8bb4cd3a716295f95328e7a
+恢复命令: python -m web_agent.main --resume 41101892d8bb4cd3a716295f95328e7a
+
+侦察 · 1/5
+  用量  输入 1,649 · 输出 150 · 推理 6 token · 缓存命中率 85.4%
+  工具  http_request · 完成
+  工具  dirsearch_scan · 完成
+
+侦察 · 2/5
+  用量  输入 3,494 · 输出 605 · 推理 417 token · 缓存命中率 51.3%
+  工具  http_request · 完成
+  工具  http_request · 完成
+
+侦察 · 3/5
+  用量  输入 4,650 · 输出 397 · 推理 4 token · 缓存命中率 33.0%
+  回复  ✅ **Flag 获取成功**
+        
+        ```
+        ctfshow{8bc1aa8f-9c40-4827-8df9-e023303159f5}
+        ```
+        
+        ## 解题过程
+        
+        **1. Recon 拿到源码**
+        
+        首页直接 `highlight_file` 显示源码：
+        
+        ```php
+        $url = $_POST['url'];
+        $x = parse_url($url);
+        if($x['scheme']==='http' || $x['scheme']==='https'){
+            $host = $x['host'];
+            if((strlen($host)<=5)){     // host 长度必须 <= 5
+                curl_exec($url);         // 执行请求并回显
+            } else die('hacker');
+        } else die('hacker');
+        ```
+        
+        **2. 发现限制点**
+        
+        - `flag.php` 直接访问返回「非本地用户禁止访问」→ 需要从服务器本地（127.0.0.1）访问
+        - 但 `parse_url` 校验的 `host` 长度不能超过 5 个字符，`127.0.0.1` 有 9 个字符，直接被拦
+        
+        **3. SSRF 绕过思路**
+        
+        利用 **curl 的 IP 表示法**与 **parse_url 解析的差异**：`127.1` 是合法的短写 IPv4（等价于 `127.0.0.1`）。
+        
+        - `parse_url("http://127.1/flag.php")['host']` = `"127.1"`，长度 **5**，恰好通过校验
+        - curl 在真正建连时会把它解析成 `127.0.0.1`
+        
+        **4. Exploit**
+        
+        ```
+        POST /
+        url=http://127.1/flag.php
+        ```
+        
+        服务器从本地回环请求 `flag.php`，回显了 flag。
+
+执行前分析 · 第 1 次进入 · 配额 1/5
+  用量  输入 4,490 · 输出 715 · 推理 83 token · 缓存命中率 8.6%
+  回复  {"attack_surface": ["POST 参数 url（首页 index.php，唯一输入点）", "源码逻辑：parse_url 校验 scheme 为 http/https 且 host 长度 ≤ 5 后才 curl_exec", "/flag.php（仅允许本地访问，直连返回「非本地用户禁止访问」）", "dirsearch 结果均为假阳性（返回同一 3657 字节首页，说明是通配路由/404 兜底，可忽略）"], "vuln_hypotheses": ["SSRF：url 参数被直接传入 curl_exec，无协议/内网/重定向过滤，可打回环访问本地 flag.php", "host 长度 ≤5 的限制可通过 IPv4 短写绕过：127.1（等价 127.0.0.1）恰好 5 字符，parse_url 认为合法 host 而 curl 解析为回环地址", "其他可选绕过：0（http://0/flag.php）、[::1]、127.1 变体、DNS 重绑定、以及跳转到本地的 302 短域名"], "next_steps": ["确认已获得的 flag 有效性：复测 POST url=http://127.1/flag.php，回显 ctfshow{8bc1aa8f-9c40-4827-8df9-e023303159f5}", "补充验证 http://0/flag.php 与 http://127.1/flag.php 结果一致性，确认短写 IPv4 解析路径", "若需交叉验证，尝试 302 跳转型 SSRF（外网短域名跳转到 127.0.0.1/flag.php）确认 curl 未禁用跟随重定向", "复核 dirsearch 全部 200 结果（.git/.env/flag.txt 等）是否为统一兜底页，排除真实源码泄露点", "整理最终报告：入口 → 限制分析 → 127.1 短写绕过 → flag 回显"], "plan": ["复测 payload：POST / url=http://127.1/flag.php（host=127.1 长度 5，通过 strlen 校验），从响应中确认 flag{c...} 格式字符串", "交叉验证备用 payload：http://0/flag.php、http://[::1]/flag.php，判断哪些同样绕过长度限制并命中本地 flag.php", "检查是否需要 CURLOPT_FOLLOWLOCATION 才生效；若需要则搭建外网 302 跳转到 http://127.0.0.1/flag.php 做二次 SSRF", "对 dirsearch 报告的可疑路径抽样请求（如 /.git/config、/flag.txt、/www.zip），确认长度均为 3657 的兜底页，排除误报", "汇总攻击面与利用链，输出最终 flag：ctfshow{8bc1aa8f-9c40-4827-8df9-e023303159f5}"]}
+
+执行前分析 · 第 2 次进入 · 配额 2/5
+  用量  输入 5,149 · 输出 813 · 推理 118 token · 缓存命中率 67.1%
+  回复  {"attack_surface":["POST 参数 url（首页 index.php，唯一输入点，直接进入 curl_exec）","源码逻辑：parse_url 校验 scheme===http/https，且 strlen(host)<=5 才执行 curl_exec 并原样回显","/flag.php（仅允许本地访问，直连返回「非本地用户禁止访问」）","dirsearch 报告的 48 条 200 路径（.git、.env、flag.txt、www.zip 等）长度均为 3657，与首页一致，是通配兜底页的误报"],"vuln_hypotheses":["SSRF：url 参数直接作为 curl_exec 的目标，没有对内网地址、回环地址或重定向做过滤，可以发起访问本地 /flag.php 的回环请求","长度限制绕过：127.1 是合法的 IPv4 短写形式，parse_url 解析出的 host 长度为 5，刚好通过 strlen(host)<=5，而 curl 建连时将其解析为 127.0.0.1","同类备选绕过：http://0/flag.php，因为 0 会被解析为 0.0.0.0 或回环地址；http://[::1]/flag.php 也会被等价处理，但该 host 字符串长度为 5 也可能通过","如果 curl 默认不跟随重定向，还可以考虑通过 302 跳转到 http://127.0.0.1/flag.php 来完成二次请求的 SSRF 方案（该方案作为备用方案）"],"next_steps":["验证结果：向首页 POST 提交 url=http://127.1/flag.php，确认响应中回显 ctfshow{8bc1aa8f-9c40-4827-8df9-e023303159f5}，并检查 flag 格式","交叉验证备选 payload：url=http://0/flag.php，观察是否返回同一 flag，以确认短写或特殊 IPv4 解析路径","抽样复查 dirsearch 结果：GET /.git/config、/flag.txt、/www.zip，确认内容仍为 3657 字节的兜底页，从而排除误报","可选验证重定向跟随：用外网 URL 返回 302 到 http://127.0.0.1/flag.php，判断是否可以构成二次 SSRF","汇总利用链，并输出最终结论"],"plan":["复现并确认 flag：通过 raw_http_request 向 / 发送 POST，body 为 url=http://127.1/flag.php，匹配响应中的 ctfshow{...}","交叉验证：POST url=http://0/flag.php（host 长度为 1，等价回环），对比返回内容，确认绕过方式具有通用性","误报排除：抽样 GET /.git/config 与 /www.zip，确认长度 3657 且内容为首页源码，判定 dirsearch 结果全部为兜底页","整理最终报告：入口 → 分析长度限制 → 指出 127.1 短写导致的 SSRF → 说明 flag 回显；最终 flag 为 ctfshow{8bc1aa8f-9c40-4827-8df9-e023303159f5}"]}
+
+执行 · 1/3
+  用量  输入 7,378 · 输出 409 · 推理 47 token · 缓存命中率 26.0%
+  回复  本目标已获取 flag；我现在按计划快速交叉验证，并排除目录扫描的误报。
+  工具  raw_http_request · 完成
+  工具  raw_http_request · 完成
+  工具  raw_http_request · 完成
+
+校验 · 通过 · ctfshow{8bc1aa8f-9c40-4827-8df9-e023303159f5}
+
+运行结束，任务状态: 完成 · 已完成大轮 0
+
+进程已结束，退出代码为 0

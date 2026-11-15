@@ -266,6 +266,125 @@ def test_deepseek_reasoning_replay_is_limited_to_thinking_with_tools(tmp_path):
         assert "reasoning_content" not in payload["messages"][0]
 
 
+@pytest.mark.parametrize(("finish_reason", "valid_count"), [("length", 1), ("tool_calls", 2), ("length", 0)])
+def test_model_rejects_unparseable_tool_calls_without_resending_them(tmp_path, finish_reason, valid_count):
+    import httpx
+    from web_agent.deepseek_chat import DeepSeekToolChat
+    from web_agent.model_calls import call_records
+
+    events, persistence, loader = runtime(tmp_path)
+    executed = []
+    requests = []
+    valid_ids = [f"fixture-{i}" for i in range(valid_count)]
+
+    @tool
+    def fixture_tool(item: str) -> str:
+        """Return a synthetic local result."""
+        executed.append(item)
+        return "fixture result"
+
+    def reply(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if len(requests) == 1:
+            message = {
+                "role": "assistant", "content": "fixture reply", "reasoning_content": "synthetic placeholder",
+                "tool_calls": [
+                    {"id": call_id, "type": "function",
+                     "function": {"name": fixture_tool.name, "arguments": '{"item":"fixture"}'}}
+                    for call_id in valid_ids
+                ] + [{"id": "unparseable-fixture", "type": "function",
+                      "function": {"name": fixture_tool.name, "arguments": '{"item":"incomplete'}}],
+            }
+            reason = finish_reason
+        else:
+            group = payload["messages"][-valid_count - 1:]
+            assistant, *results = group
+            if {call["id"] for call in assistant.get("tool_calls", [])} != {
+                result.get("tool_call_id") for result in results
+            }:
+                return httpx.Response(400, json={"error": {"message": "Unpaired tool_call_id"}})
+            assert [call["id"] for call in assistant["tool_calls"]] == valid_ids
+            assert assistant["reasoning_content"] == "synthetic placeholder"
+            assert sorted(result["tool_call_id"] for result in results) == sorted(valid_ids)
+            message = {"role": "assistant", "content": "reviewed fixture"}
+            reason = "stop"
+        return httpx.Response(200, json={
+            "id": f"reply-{len(requests)}", "object": "chat.completion", "created": 0, "model": "deepseek-v4-flash",
+            "choices": [{"index": 0, "finish_reason": reason, "message": message}],
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        model = DeepSeekToolChat(model="deepseek-v4-flash", api_key="offline-placeholder",
+                                 base_url="http://offline.invalid", http_client=client, max_retries=0)
+        graph = build_graph(persistence=persistence, entry_node="exploit", settings=ContextSettings(100000, 4096),
+                            services=services(model, tools=[fixture_tool]))
+        graph.invoke({**initial(), "tier": 10}, {**CONFIG, "max_concurrency": 1})
+
+    assert len(executed) == valid_count
+    assert len(requests) == 1 + bool(valid_count)
+    assert all(request["max_tokens"] == 4096 for request in requests)
+    first = call_records(events, "t")[0]["result"]
+    assert first["finish_reason"] == finish_reason
+    assert first["invalid_tool_call_count"] == 1
+    assert "unparseable-fixture" not in events.blob_store.get_text(first["response_ref"])
+    saved = loader.load_latest(thread_id="t").to_state()
+    assert all(not getattr(message, "invalid_tool_calls", None) for message in saved["messages"])
+
+
+@pytest.mark.parametrize("result_ids", [
+    ("fixture-first",),
+    ("fixture-first", "fixture-first"),
+    ("fixture-first", "fixture-other"),
+])
+def test_deepseek_rejects_unpaired_serialized_tool_group_before_transport(result_ids):
+    import httpx
+    from web_agent.deepseek_chat import DeepSeekToolChat
+
+    def unexpected_request(request):
+        pytest.fail("an unpaired group reached the transport")
+
+    messages = [
+        HumanMessage(content="synthetic task"),
+        AIMessage(content="", tool_calls=[
+            {"name": "fixture_tool", "args": {}, "id": "fixture-first"},
+            {"name": "fixture_tool", "args": {}, "id": "fixture-second"},
+        ]),
+        *[ToolMessage(content="fixture result", tool_call_id=call_id) for call_id in result_ids],
+    ]
+    with httpx.Client(transport=httpx.MockTransport(unexpected_request)) as client:
+        model = DeepSeekToolChat(model="deepseek-v4-flash", api_key="offline-placeholder",
+                                 base_url="http://offline.invalid", http_client=client, max_retries=0)
+        with pytest.raises(ValueError, match="工具调用与结果未完整配对"):
+            model.invoke(messages)
+
+
+def test_request_projection_cleans_legacy_fields_and_preserves_tool_result_order():
+    from web_agent.context import primary_request
+    from web_agent.deepseek_chat import DeepSeekToolChat
+
+    ids = ["fixture-first", "fixture-second"]
+    assistant = AIMessage(id="fixture-reply", content="").model_copy(update={
+        "tool_calls": [dict(name="fixture_tool", args={}, id=call_id, type="tool_call") for call_id in ids],
+        "invalid_tool_calls": [dict(name="fixture_tool", args="{", id="fixture-invalid", error="parse error",
+                                    type="invalid_tool_call")],
+        "additional_kwargs": {"tool_calls": [{"id": "fixture-raw"}]},
+    })
+    messages = [
+        HumanMessage(content="synthetic task"),
+        assistant,
+        ToolMessage(content="fixture error", tool_call_id=ids[1], status="error"),
+        ToolMessage(content="fixture result", tool_call_id=ids[0]),
+    ]
+    projected = primary_request({"messages": messages}, messages, {assistant.id: "synthetic placeholder"})
+    model = DeepSeekToolChat(model="deepseek-v4-flash", api_key="offline-placeholder",
+                             base_url="http://offline.invalid", max_retries=0)
+    wire = model._get_request_payload(projected)["messages"]
+    assert [call["id"] for call in wire[1]["tool_calls"]] == ids
+    assert [result["tool_call_id"] for result in wire[2:]] == ids[::-1]
+    assert assistant.invalid_tool_calls and assistant.additional_kwargs["tool_calls"]
+
+
 def test_boundary_rejects_incomplete_tool_group_before_summary_or_checkpoint(tmp_path):
     events, persistence, _ = runtime(tmp_path)
     state, model = initial(), Summarizer()

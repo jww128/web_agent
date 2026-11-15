@@ -11,7 +11,7 @@ from web_agent.tools.compress import FLAG_RE
 from web_agent.debug_utils import show_model_reply, show_tool_results
 from web_agent.context import active_tool_call, build_context, primary_request
 from web_agent.event_store import EventType
-from web_agent.message_privacy import without_reasoning
+from web_agent.message_privacy import without_reasoning, without_unparsed_tool_calls
 from web_agent.context_runtime import ContextBoundary, ContextSettings, make_history_tool
 from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
 from web_agent.node_persistence import NodePersistence,fixed_next_node
@@ -465,7 +465,7 @@ def build_graph(
                     live_reasoning.pop(old_id, None)
                     if isinstance(response, AIMessage) and response.tool_calls:
                         pending_reasoning = response.additional_kwargs.get("reasoning_content")
-                    return without_reasoning(response)
+                    return without_reasoning(without_unparsed_tool_calls(response))
 
             update = function(state, model=CheckedModel())
             committed = persistence.commit(

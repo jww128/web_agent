@@ -17,7 +17,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langgraph.graph.message import RemoveMessage
-from web_agent.message_privacy import without_reasoning
+from web_agent.message_privacy import without_reasoning, without_unparsed_tool_calls
 
 KEEP=12
 SUMMARY_FIELDS = ("target_info", "attempts", "leads", "knowledge")
@@ -192,6 +192,7 @@ def primary_request(state, messages, live_reasoning):
     for message in messages:
         if isinstance(message, AIMessage):
             if active_id is not None and message.id == active_id:
+                message = without_unparsed_tool_calls(message)
                 active_calls = {call["id"] for call in message.tool_calls}
                 projected.append(message.model_copy(update={"additional_kwargs": {
                     **message.additional_kwargs, "reasoning_content": live_reasoning[message.id],
