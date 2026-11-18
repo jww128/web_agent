@@ -63,7 +63,7 @@ def _make_parser() -> argparse.ArgumentParser:
     )
     mode.add_argument(
         "--snapshot-reviews", metavar="THREAD_ID", type=_non_empty,
-        help="查看任务已保存的 Snapshot 评估记录",
+        help="查看任务的轮末事实变化和 Snapshot 评估记录",
     )
     parser.add_argument(
         "--tip", default=None,
@@ -155,7 +155,7 @@ def main(
             else Path(runtime_directory)
         )
         if args.snapshot_reviews is not None and not (directory / "events.sqlite3").is_file():
-            print("该任务暂无已记录的 Snapshot 评估。", flush=True)
+            print("该任务暂无已记录的轮末 Snapshot。", flush=True)
             return 0
         events = EventStore(
             database_path=directory / "events.sqlite3",

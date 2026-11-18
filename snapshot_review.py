@@ -100,14 +100,40 @@ def record_snapshot_review(
 
 
 def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
-    lines = []
+    snapshots = []
+    reviews = {}
     for event in events.iter_events(thread_id):
-        if event.event_type != EventType.ROUND_SNAPSHOT_REVIEW:
-            continue
-        record = events.load_content(event)
+        if event.event_type == EventType.ROUND_SNAPSHOT:
+            snapshots.append((event.event_id, events.load_content(event)))
+        elif event.event_type == EventType.ROUND_SNAPSHOT_REVIEW:
+            review = events.load_content(event)
+            reviews[review["snapshot_id"]] = review
+
+    lines = []
+    previous_round = 0
+    previous_facts: set[str] = set()
+    rounds_without_additions = 0
+    for snapshot_id, snapshot in snapshots:
+        round_number = snapshot["round"]
+        facts = set(snapshot["fact_ids"])
         if lines:
             lines.append("")
-        lines.append(f"第 {record['round']} 大轮 · Snapshot {record['snapshot_id']}")
+        lines.append(f"第 {round_number} 大轮 · Snapshot {snapshot_id}")
+        if round_number == previous_round + 1:
+            additions = len(facts - previous_facts)
+            rounds_without_additions = 0 if additions else rounds_without_additions + 1
+            lines.append(
+                f"事实 · 有效 {len(facts)} 条 · 新增 {additions} 条"
+                f" · 连续 {rounds_without_additions} 大轮无新增"
+            )
+        else:
+            rounds_without_additions = 0
+            lines.append(f"事实 · 当前 {len(facts)} 条 · 从此轮建立比较基线")
+        previous_round, previous_facts = round_number, facts
+
+        record = reviews.get(snapshot_id)
+        if record is None:
+            continue
         if record["status"] == "failed":
             lines.append(f"评估调用失败 · {record['error_type']}")
         elif record["status"] == "invalid":
@@ -120,4 +146,4 @@ def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
             for item in record["evidence"]:
                 refs = ", ".join(item["evidence_refs"])
                 lines.append(f"依据 · {item['fact_id']} · {item['summary']} · {refs}")
-    return lines or ["该任务暂无已记录的 Snapshot 评估。"]
+    return lines or ["该任务暂无已记录的轮末 Snapshot。"]
