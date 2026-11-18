@@ -18,6 +18,7 @@ from web_agent.graph_event_bridge import NodeOutputRecorder
 from web_agent.message_rebuilder import MessageRebuilder
 from web_agent.node_persistence import NodePersistence
 from web_agent.recovery_view import RecoveryLoader
+from web_agent.snapshot_review import snapshot_review_lines
 from web_agent.state import State, make_initial_state
 from web_agent.state_projector import StateProjector
 
@@ -55,9 +56,14 @@ def _make_parser() -> argparse.ArgumentParser:
         "target", nargs="?", type=_non_empty,
         help="新任务的目标；省略时交互输入",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--resume", metavar="THREAD_ID", type=_non_empty,
         help="恢复指定任务，沿用原有目标和上下文",
+    )
+    mode.add_argument(
+        "--snapshot-reviews", metavar="THREAD_ID", type=_non_empty,
+        help="查看任务已保存的 Snapshot 评估记录",
     )
     parser.add_argument(
         "--tip", default=None,
@@ -122,11 +128,13 @@ def main(
         parser.error("target 与 --resume 不能同时使用")
     if args.resume is not None and args.tip is not None:
         parser.error("--resume 不能指定 --tip；恢复时使用已保存的上下文")
+    if args.snapshot_reviews is not None and (args.target is not None or args.tip is not None):
+        parser.error("--snapshot-reviews 只接受任务 ID")
 
     target = args.target
     tip = args.tip
     try:
-        if args.resume is None:
+        if args.resume is None and args.snapshot_reviews is None:
             if target is None:
                 target = input("任务目标：").strip()
                 if not target:
@@ -146,10 +154,16 @@ def main(
             if runtime_directory is None
             else Path(runtime_directory)
         )
+        if args.snapshot_reviews is not None and not (directory / "events.sqlite3").is_file():
+            print("该任务暂无已记录的 Snapshot 评估。", flush=True)
+            return 0
         events = EventStore(
             database_path=directory / "events.sqlite3",
             blob_store=BlobStore(directory / "blobs"),
         )
+        if args.snapshot_reviews is not None:
+            print("\n".join(snapshot_review_lines(events, args.snapshot_reviews)), flush=True)
+            return 0
         recorder = EventRecorder(events)
         checkpoints = CheckpointStore(events)
         snapshots = ContextSnapshotStore(events.blob_store)

@@ -12,12 +12,15 @@ from web_agent.debug_utils import show_model_reply, show_tool_results
 from web_agent.context import active_tool_call, build_context, primary_request
 from web_agent.event_store import EventType
 from web_agent.message_privacy import without_reasoning, without_unparsed_tool_calls
-from web_agent.context_runtime import ContextBoundary, ContextSettings, make_history_tool
+from web_agent.context_runtime import ContextBoundary, ContextBudgetExceeded, ContextSettings, count_for_window, make_history_tool
 from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
 from web_agent.node_persistence import NodePersistence,fixed_next_node
 from web_agent.execution import compile_from_entry
 from web_agent.model_calls import ModelCallRecorder
 from web_agent.input_count import model_input_counter
+from web_agent.snapshot_review import (
+    SNAPSHOT_REVIEW_EXTRA, SNAPSHOT_REVIEW_INSTRUCTION, record_snapshot_review,
+)
 from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
 from web_agent.tools.result import compact_invocation_error
 from web_agent._context_compression import SUMMARY_EXTRA
@@ -502,6 +505,26 @@ def build_graph(
         )
         if snapshot is None:
             raise ValueError("round checkpoint has no pending snapshot")
+
+        def evaluate(request):
+            model = services.model.bind(max_tokens=settings.output_reserve, extra_body=SNAPSHOT_REVIEW_EXTRA)
+            messages = [
+                SystemMessage(content=SNAPSHOT_REVIEW_INSTRUCTION),
+                HumanMessage(content=json.dumps(request, ensure_ascii=False)),
+            ]
+            measured = count_for_window(messages, extra=SNAPSHOT_REVIEW_EXTRA, counter=model_input_counter(model))
+            if measured.guard_tokens > settings.input_budget:
+                raise ContextBudgetExceeded("快照评估输入超出预算")
+            return observer.invoke(
+                call=lambda: model.invoke(messages, config=config),
+                messages=messages, thread_id=thread_id, role="primary", stage="snapshot_review",
+                epoch=state.get("epoch", 0), model_name=getattr(services.model, "model_name", None),
+                max_output=settings.output_reserve, extra=SNAPSHOT_REVIEW_EXTRA, prefix_length=1,
+                estimated_input=measured.tokens, input_count_method=measured.method,
+            )
+
+        if loop_router(state) != END:
+            record_snapshot_review(events, snapshot, checkpoint.state.get("facts", {}), evaluate)
         return persistence.commit(
             thread_id=thread_id, node_name="snapshot", state_before=state, update={},
             next_node_resolver=snapshot_checkpoint_next,
