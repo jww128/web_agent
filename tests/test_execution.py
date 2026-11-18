@@ -8,7 +8,7 @@ from langgraph.prebuilt import ToolNode
 from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore
+from web_agent.event_store import BlobStore, EventStore, EventType
 from web_agent.execution import compile_from_entry, resume_thread
 from web_agent.graph_event_bridge import NodeOutputRecorder
 from web_agent.message_rebuilder import MessageRebuilder
@@ -162,6 +162,55 @@ def test_finished_checkpoint_does_not_build_graph(tmp_path):
     assert [event.event_id for event in events.iter_events("thread-1")] == [
         saved.event_id
     ]
+
+
+@pytest.mark.parametrize("next_node", ["review", None])
+def test_resume_completes_interrupted_round_snapshot(tmp_path, monkeypatch, next_node):
+    events, checkpoints, persistence, loader = make_runtime(tmp_path)
+    state = make_initial_state(
+        target="fixture", goal="Review sample records",
+        messages=[SystemMessage(id="fixture-system", content="Local fixture")],
+    )
+    state["tier"] = 1
+    state["success"] = next_node is None
+    append = events.append
+
+    def interrupt_snapshot(**kwargs):
+        if kwargs["event_type"] == EventType.ROUND_SNAPSHOT:
+            raise RuntimeError("interrupted before round snapshot")
+        return append(**kwargs)
+
+    checkpoint = checkpoints.save(
+        thread_id="fixture", checkpoint_key="round-1", state=state, next_node=next_node,
+        context_ref=persistence.context_snapshots.save(messages=state["messages"]),
+        round_snapshot_pending=True,
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "append", interrupt_snapshot)
+        with pytest.raises(RuntimeError, match="interrupted before round snapshot"):
+            checkpoints.ensure_round_snapshot(thread_id="fixture", checkpoint_event_id=checkpoint.event_id)
+
+    assert [event.event_type for event in events.iter_events("fixture")] == [EventType.CHECKPOINT]
+    calls = []
+
+    def graph_factory(entry_node):
+        assert entry_node == next_node == "review"
+        assert list(events.iter_events("fixture"))[-1].event_type == EventType.ROUND_SNAPSHOT
+        calls.append(entry_node)
+        return ObservationGraph()
+
+    class ObservationGraph:
+        def invoke(self, state, config):
+            return state
+
+    for _ in range(2):
+        restored = resume_thread(thread_id="fixture", loader=loader, graph_factory=graph_factory)
+        assert restored["tier"] == 1 and restored["success"] == state["success"]
+
+    assert calls == (["review", "review"] if next_node else [])
+    stored = list(events.iter_events("fixture"))
+    assert [event.event_type for event in stored] == [EventType.CHECKPOINT, EventType.ROUND_SNAPSHOT]
+    assert events.load_content(stored[-1])["checkpoint_event_id"] == stored[0].event_id
 
 
 def test_missing_checkpoint_raises(tmp_path):

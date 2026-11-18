@@ -90,6 +90,7 @@ class NodePersistence:
             update:Mapping[str, Any],
             next_node_resolver:NextNodeResolver,
             window_replacements:tuple[BaseMessage, ...]=(),
+            round_snapshot_pending: bool = False,
     )->dict[str,Any]:
         normalized_update=self.event_bridge.normalize_update(
             thread_id=thread_id,
@@ -153,6 +154,7 @@ class NodePersistence:
             state=structed_state,
             next_node=next_node,
             context_ref=context_ref,
+            round_snapshot_pending=round_snapshot_pending,
         )
 
         return normalized_update

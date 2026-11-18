@@ -270,7 +270,7 @@ def retry_node(state: State):
         "messages": [SystemMessage(content=feedback)],  # add_messages 自动追加
     }
 
-def verify_checkpoint_next(
+def snapshot_checkpoint_next(
         state: State,
 )->str | None:
     route = loop_router(state)
@@ -492,6 +492,21 @@ def build_graph(
 
         return invoke
 
+    def snapshot_node(state: State, config: RunnableConfig):
+        thread_id = config["configurable"]["thread_id"]
+        checkpoint = persistence.checkpoint_store.load_latest(thread_id=thread_id)
+        if checkpoint is None or checkpoint.next_node != "snapshot":
+            raise ValueError("snapshot node requires a committed round checkpoint")
+        snapshot = persistence.checkpoint_store.ensure_round_snapshot(
+            thread_id=thread_id, checkpoint_event_id=checkpoint.event_id,
+        )
+        if snapshot is None:
+            raise ValueError("round checkpoint has no pending snapshot")
+        return persistence.commit(
+            thread_id=thread_id, node_name="snapshot", state_before=state, update={},
+            next_node_resolver=snapshot_checkpoint_next,
+        )
+
     builder.add_node("context_recon", boundaries["recon"].invoke)
     builder.add_node("context_analyze", context_analyze)
     builder.add_node("context_exploit", boundaries["exploit"].invoke)
@@ -511,11 +526,11 @@ def build_graph(
             node_name="verify",
             node=verify_node,
             persistence=persistence,
-            next_node_resolver=(
-                verify_checkpoint_next
-            )
+            round_snapshot_pending=True,
+            next_node_resolver=fixed_next_node("snapshot"),
         )
     )
+    builder.add_node("snapshot", snapshot_node)
     builder.add_node(
         "retry",
         wrap_function_node(
@@ -544,8 +559,9 @@ def build_graph(
         "exploit_tool", next_exploit,
         {"context_exploit": "context_exploit", "verify": "verify"},
     )
+    builder.add_edge("verify", "snapshot")
     builder.add_conditional_edges(
-        "verify", loop_router,
+        "snapshot", loop_router,
         {"context_analyze": "context_analyze", END:END},
     )
     builder.add_edge("retry", "context_recon")

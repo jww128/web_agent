@@ -1,5 +1,6 @@
 from web_agent.checkpoint import CheckpointStore
-from web_agent.event_store import BlobStore, EventStore
+from web_agent.context_snapshot import ContextSnapshotStore
+from web_agent.event_store import BlobStore, EventStore, EventType
 from web_agent.state import make_initial_state
 
 
@@ -63,6 +64,37 @@ def test_checkpoint_round_trip(tmp_path):
 
     # messages 由事件日志负责，不进入结构化快照。
     assert "messages" not in loaded.state
+
+
+def test_round_snapshot_references_committed_current_facts(tmp_path):
+    events, checkpoints = make_checkpoint_store(tmp_path)
+    state = make_initial_state(target="fixture", goal="Review sample records", messages=[])
+    state["tier"] = 1
+    state["facts"] = {
+        "old-fact": {"kind": "verified", "supersedes": []},
+        "current-fact": {"kind": "verified", "supersedes": ["old-fact"]},
+        "hypothesis": {"kind": "hypothesis", "supersedes": ["current-fact"]},
+    }
+    context_ref = ContextSnapshotStore(events.blob_store).save(messages=[])
+    options = dict(
+        thread_id="fixture", checkpoint_key="round-1", state=state, next_node="review",
+        context_ref=context_ref, round_snapshot_pending=True,
+    )
+
+    checkpoint = checkpoints.save(**options)
+    assert [event.event_type for event in events.iter_events("fixture")] == [EventType.CHECKPOINT]
+    assert checkpoints.save(**options).event_id == checkpoint.event_id
+    first = checkpoints.ensure_round_snapshot(thread_id="fixture", checkpoint_event_id=checkpoint.event_id)
+    assert checkpoints.ensure_round_snapshot(thread_id="fixture", checkpoint_event_id=checkpoint.event_id) == first
+    stored = list(events.iter_events("fixture"))
+    assert [event.event_type for event in stored] == [EventType.CHECKPOINT, EventType.ROUND_SNAPSHOT]
+    assert events.load_content(stored[-1]) == {
+        "schema_version": 1,
+        "round": 1,
+        "checkpoint_event_id": checkpoint.event_id,
+        "fact_ids": ["current-fact"],
+    }
+    assert checkpoints.load_latest(thread_id="fixture").context_ref == context_ref
 
 
 def test_checkpoint_is_deep_copied(tmp_path):

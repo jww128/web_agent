@@ -16,6 +16,7 @@ from typing import Any, Iterator, Mapping
 
 class EventType(StrEnum):
     CONTEXT_COMPRESSION = "context_compression"
+    ROUND_SNAPSHOT = "round_snapshot"
     """
     Python 高级语法：StrEnum
 

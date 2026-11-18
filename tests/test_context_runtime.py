@@ -877,7 +877,7 @@ def test_round_caps_missing_plan_and_review_survive_interruption(tmp_path):
 
 
 def test_ten_completed_rounds_and_separate_terminal_segment(tmp_path):
-    _, persistence, loader = runtime(tmp_path)
+    events, persistence, loader = runtime(tmp_path)
     cycle = [
         AIMessage(content="recon evidence"), AIMessage(content='{"plan":"draft"}'),
         AIMessage(content='{"plan":"ready"}'), AIMessage(content="execute result"),
@@ -892,6 +892,52 @@ def test_ten_completed_rounds_and_separate_terminal_segment(tmp_path):
     assert [row["review_entries"] for row in records] == [1] * 10 + [0]
     assert all(row["analysis_rounds"] == 2 for row in records)
     assert len(primary.calls) == 54 and loader.load_latest(thread_id="t").next_node is None
+    snapshots = [
+        events.load_content(event) for event in events.iter_events("t")
+        if event.event_type == EventType.ROUND_SNAPSHOT
+    ]
+    assert [snapshot["round"] for snapshot in snapshots] == list(range(1, 12))
+    terminal_source = events.get_event(snapshots[-1]["checkpoint_event_id"])
+    assert terminal_source is not None
+    assert events.load_content(terminal_source)["next_node"] == "snapshot"
+    assert terminal_source.sequence < loader.load_latest(thread_id="t").checkpoint_sequence
+
+
+@pytest.mark.parametrize("after_publish", [False, True])
+def test_terminal_resume_reenters_snapshot_without_extra_model_calls(tmp_path, monkeypatch, after_publish):
+    events, persistence, loader = runtime(tmp_path)
+    settings = ContextSettings(100000, 1000)
+    primary = Primary([])
+
+    def factory(entry):
+        return build_graph(persistence=persistence, entry_node=entry, settings=settings, services=services(primary))
+
+    append = events.append
+
+    def interrupted(**kwargs):
+        if after_publish:
+            should_stop = kwargs.get("dedupe_key", "").startswith("checkpoint:node:snapshot:")
+        else:
+            should_stop = kwargs["event_type"] == EventType.ROUND_SNAPSHOT
+        if should_stop:
+            raise RuntimeError("local snapshot interruption")
+        return append(**kwargs)
+
+    graph = factory("verify")
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "append", interrupted)
+        with pytest.raises(RuntimeError, match="local snapshot interruption"):
+            graph.invoke({**initial(), "tier": 10}, CONFIG)
+
+    pending = loader.load_latest(thread_id="t")
+    assert pending.next_node == "snapshot"
+    result = resume_thread(thread_id="t", loader=loader, graph_factory=factory)
+    assert result["tier"] == 11
+    assert primary.calls == []
+    assert loader.load_latest(thread_id="t").next_node is None
+    snapshots = [event for event in events.iter_events("t") if event.event_type == EventType.ROUND_SNAPSHOT]
+    assert len(snapshots) == 1
+    assert events.load_content(snapshots[0])["checkpoint_event_id"] == pending.checkpoint_event_id
 
 
 def test_console_prints_live_titles_official_replies_and_committed_tool_status(tmp_path, monkeypatch, capsys):

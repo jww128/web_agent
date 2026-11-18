@@ -26,7 +26,7 @@ DEFAULT_RUNTIME_DIRECTORY = Path(__file__).resolve().parents[1] / ".runtime"
 # 仅用于在加载业务图之前拒绝失效的入口名称。
 # 节点注册仍由 graph.py 负责，测试会检查两处名称保持一致。
 _ENTRY_NODES = frozenset(
-    {"recon", "recon_tool", "analyze", "exploit", "exploit_tool", "verify", "retry"}
+    {"recon", "recon_tool", "analyze", "exploit", "exploit_tool", "verify", "snapshot", "retry"}
     | {"context_recon", "context_analyze", "context_exploit", "analyze_tool"}
 )
 

@@ -106,6 +106,7 @@ class CheckpointStore:
             state:State,
             next_node:str | None,
             context_ref:str | None=None,
+            round_snapshot_pending: bool = False,
     )->EventRecord:
         """
                保存 Checkpoint。
@@ -129,6 +130,11 @@ class CheckpointStore:
             "state":_json_clone(projected_state),
             "context_ref":context_ref,
         }
+        if round_snapshot_pending:
+            round_number = projected_state.get("tier")
+            if type(round_number) is not int or round_number < 1 or context_ref is None:
+                raise ValueError("a round snapshot requires a positive round and a context reference")
+            payload["snapshot_round"] = round_number
 
         return self.event_store.append(
             thread_id=thread_id,
@@ -143,6 +149,33 @@ class CheckpointStore:
                 ),
                 "next_node":next_node
             }
+        )
+
+    def ensure_round_snapshot(self, *, thread_id: str, checkpoint_event_id: str) -> EventRecord | None:
+        """Complete a requested round snapshot after an interrupted checkpoint save."""
+        checkpoint = self.event_store.get_event(checkpoint_event_id)
+        if checkpoint is None or checkpoint.thread_id != thread_id or checkpoint.event_type != EventType.CHECKPOINT:
+            raise ValueError("invalid source checkpoint for round snapshot")
+        payload = self.event_store.load_content(checkpoint)
+        round_number = payload.get("snapshot_round")
+        if round_number is None:
+            return None
+
+        verified = {
+            fact_id: fact for fact_id, fact in payload["state"].get("facts", {}).items()
+            if fact["kind"] == "verified"
+        }
+        superseded = {fact_id for fact in verified.values() for fact_id in fact.get("supersedes", [])}
+        return self.event_store.append(
+            thread_id=checkpoint.thread_id,
+            event_type=EventType.ROUND_SNAPSHOT,
+            dedupe_key=f"round-snapshot:{round_number}",
+            content={
+                "schema_version": 1,
+                "round": round_number,
+                "checkpoint_event_id": checkpoint.event_id,
+                "fact_ids": sorted(verified.keys() - superseded),
+            },
         )
 
     def load_latest(

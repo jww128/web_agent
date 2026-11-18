@@ -65,6 +65,7 @@ def _record_and_return(
     update: NodeUpdate,
     next_node_resolver: NextNodeResolver,
     failure_policy: FailurePolicy,
+    round_snapshot_pending: bool = False,
 ) -> dict[str, Any]:
 
     thread_id = _get_thread_id(config)
@@ -76,6 +77,7 @@ def _record_and_return(
             state_before=state,
             update=update,
             next_node_resolver=next_node_resolver,
+            round_snapshot_pending=round_snapshot_pending,
         )
     except Exception:
         if failure_policy == "raise":
@@ -96,6 +98,7 @@ def wrap_function_node(
     persistence: NodePersistence,
     next_node_resolver: NextNodeResolver,
     failure_policy: FailurePolicy = "raise",
+    round_snapshot_pending: bool = False,
 ) -> RecordedNode:
     if failure_policy not in ("raise", "log"):
         raise ValueError(
@@ -117,6 +120,7 @@ def wrap_function_node(
             update=update,
             next_node_resolver=next_node_resolver,
             failure_policy=failure_policy,
+            round_snapshot_pending=round_snapshot_pending,
         )
 
     return wrapped

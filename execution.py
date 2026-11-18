@@ -55,6 +55,11 @@ def resume_thread(
 
     # 先验证并复制消息窗口。缺少 context_ref 的旧数据不能用于精确续跑。
     restored = view.to_state()
+    if view.next_node != "snapshot":
+        # Early 4F-2 checkpoints published the snapshot before continuing or ending.
+        loader.checkpoint_store.ensure_round_snapshot(
+            thread_id=thread_id, checkpoint_event_id=view.checkpoint_event_id,
+        )
     if view.next_node is None:
         return restored
 
