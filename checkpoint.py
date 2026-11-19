@@ -41,6 +41,15 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
     "attack_plan",
 )
 
+def _source_checkpoint(events: EventStore, thread_id: str, checkpoint_event_id: str) -> EventRecord:
+    if not isinstance(checkpoint_event_id, str) or not checkpoint_event_id:
+        raise ValueError("invalid source checkpoint")
+    checkpoint = events.get_event(checkpoint_event_id)
+    if checkpoint is None or checkpoint.thread_id != thread_id or checkpoint.event_type != EventType.CHECKPOINT:
+        raise ValueError("invalid source checkpoint")
+    return checkpoint
+
+
 @dataclass(frozen=True,slots=True)
 class LoadCheckpoint:
     """

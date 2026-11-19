@@ -26,6 +26,10 @@ _REFERENCE_TAG = "history_reference"
 _SOURCES_TAG = "history_sources"
 
 
+class _ArchiveOutsideRange(LookupError):
+    pass
+
+
 def _text(value: object, field: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{field} must be a non-empty str")
@@ -234,7 +238,7 @@ class _HistoryArchiveStore:
         return _HistoryRecall(message=message, reference=ref)
 
     def read_available(
-        self, *, thread_id: str, reference: _HistoryReference
+        self, *, thread_id: str, reference: _HistoryReference, end_sequence: int | None = None,
     ) -> _AvailableHistory:
         """仅定位所选条目；不以无关消息正文是否可读作为前置条件。
 
@@ -244,10 +248,10 @@ class _HistoryArchiveStore:
         canonical = reference
         sources: tuple[_HistoryReference, ...] = ()
         try:
-            entry = self._locate_one(thread_id, reference)
+            entry = self._locate_one(thread_id, reference, end_sequence=end_sequence)
             if entry["kind"] == "reference":
                 canonical = _reference(entry["origin"])
-                original = self._locate_one(thread_id, canonical)
+                original = self._locate_one(thread_id, canonical, end_sequence=end_sequence)
                 if original["kind"] != "original" or original["body_ref"] != entry["body_ref"]:
                     raise ValueError("history reference is not a canonical original version")
                 entry = original
@@ -263,6 +267,8 @@ class _HistoryArchiveStore:
             ):
                 raise ValueError("original message does not match its archive entry")
             return _AvailableHistory(canonical, message, sources)
+        except _ArchiveOutsideRange:
+            return _AvailableHistory(canonical, None, sources, "outside_committed_range")
         except (KeyError, ValueError, TypeError):
             return _AvailableHistory(canonical, None, sources, "invalid_record")
         except (LookupError, FileNotFoundError):
@@ -296,12 +302,16 @@ class _HistoryArchiveStore:
             raise ValueError("archived tool group is incomplete")
         return [matched[call] for call in calls]
 
-    def _locate_one(self, thread_id: str, reference: _HistoryReference) -> dict[str, Any]:
+    def _locate_one(
+        self, thread_id: str, reference: _HistoryReference, *, end_sequence: int | None = None,
+    ) -> dict[str, Any]:
         event = self.events.get_event(reference.archive_event_id)
         if event is None:
             raise LookupError("archive event does not exist")
         if event.thread_id != thread_id or event.event_type != EventType.MESSAGE_ARCHIVE:
             raise ValueError("archive identity does not match")
+        if end_sequence is not None and event.sequence > end_sequence:
+            raise _ArchiveOutsideRange("archive is outside the committed sequence range")
         payload = self.events.load_content(event)
         if not isinstance(payload, dict) or type(payload.get("schema_version")) is not int:
             raise ValueError("invalid archive schema")

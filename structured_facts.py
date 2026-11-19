@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from langchain_core.messages import ToolMessage
 
 from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference
+from web_agent.checkpoint import _source_checkpoint
 from web_agent.event_store import EventRecord, EventStore, EventType
 from web_agent.state import Fact
 
@@ -20,13 +21,6 @@ def _committed_event(event: EventRecord | None, checkpoint: EventRecord, kind: E
     ):
         raise ValueError("evidence is outside the checkpoint's committed records")
     return event
-
-
-def _source_checkpoint(events: EventStore, thread_id: str, checkpoint_event_id: str) -> EventRecord:
-    checkpoint = events.get_event(checkpoint_event_id)
-    if checkpoint is None or checkpoint.thread_id != thread_id or checkpoint.event_type != EventType.CHECKPOINT:
-        raise ValueError("invalid source checkpoint")
-    return checkpoint
 
 
 def extract_verified_facts(
