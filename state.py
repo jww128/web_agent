@@ -288,6 +288,7 @@ class State(TypedDict, total=False):
         dict[str, Fact],
         merge_immutable_records,
     ]
+    fact_scan_sequence: int
 
     intents: Annotated[
         dict[str, Intent],

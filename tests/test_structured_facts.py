@@ -8,7 +8,7 @@ from web_agent.checkpoint import CheckpointStore
 from web_agent.event_recorder import EventRecorder
 from web_agent.event_store import BlobStore, EventStore
 from web_agent.state_projector import StateProjector
-from web_agent.structured_facts import extract_verified_facts
+from web_agent.structured_facts import collect_committed_facts, extract_verified_facts
 
 
 THREAD = "import-fixture"
@@ -21,9 +21,9 @@ def records(tmp_path):
     return events, EventRecorder(events), CheckpointStore(events)
 
 
-def record_result(recorder, *, status="success", data=None):
+def record_result(recorder, *, status="success", data=None, label="fixture"):
     reply = ToolMessage(
-        id="fixture-result", name="sample_import", tool_call_id="fixture-call", status=status,
+        id=f"{label}-result", name="sample_import", tool_call_id=f"{label}-call", status=status,
         content=json.dumps({
             "ok": status == "success",
             "tool": "sample_import",
@@ -93,6 +93,25 @@ def test_rejects_results_later_than_source_checkpoint(records):
     event, _ = record_result(recorder)
     with pytest.raises(ValueError, match="outside the checkpoint"):
         extract(events, checkpoint, event.event_id)
+
+
+def test_collects_only_new_results_through_source_checkpoint(records):
+    events, recorder, checkpoints = records
+    record_result(recorder, label="previous")
+    previous = checkpoints.save(thread_id=THREAD, checkpoint_key="previous", state={}, next_node=None)
+    current, reply = record_result(recorder)
+    reference = archive_result(events, reply)
+    record_result(recorder, status="error", label="failed")
+    checkpoint = checkpoints.save(thread_id=THREAD, checkpoint_key="current", state={}, next_node=None)
+    record_result(recorder, label="pending")
+
+    facts = collect_committed_facts(
+        events, thread_id=THREAD, checkpoint_event_id=checkpoint.event_id,
+        after_sequence=previous.sequence, registered_fields=FIELDS,
+    )
+
+    assert len(facts) == 1
+    assert facts == extract(events, checkpoint, current.event_id) == extract(events, checkpoint, reference)
 
 
 def test_rejects_foreign_evidence(records):

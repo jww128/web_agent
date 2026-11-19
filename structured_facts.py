@@ -22,6 +22,13 @@ def _committed_event(event: EventRecord | None, checkpoint: EventRecord, kind: E
     return event
 
 
+def _source_checkpoint(events: EventStore, thread_id: str, checkpoint_event_id: str) -> EventRecord:
+    checkpoint = events.get_event(checkpoint_event_id)
+    if checkpoint is None or checkpoint.thread_id != thread_id or checkpoint.event_type != EventType.CHECKPOINT:
+        raise ValueError("invalid source checkpoint")
+    return checkpoint
+
+
 def extract_verified_facts(
     events: EventStore,
     *,
@@ -31,9 +38,7 @@ def extract_verified_facts(
     registered_fields: Mapping[str, tuple[str, ...]],
 ) -> dict[str, Fact]:
     """Return a State.facts update for one committed structured result."""
-    checkpoint = events.get_event(checkpoint_event_id)
-    if checkpoint is None or checkpoint.thread_id != thread_id or checkpoint.event_type != EventType.CHECKPOINT:
-        raise ValueError("invalid source checkpoint")
+    checkpoint = _source_checkpoint(events, thread_id, checkpoint_event_id)
 
     archived = None
     if isinstance(evidence, _HistoryReference):
@@ -50,7 +55,32 @@ def extract_verified_facts(
             raise ValueError("archive does not match the original tool result")
     else:
         event = _committed_event(events.get_event(evidence), checkpoint, EventType.TOOL_RESULT)
+    return _extract_result_fields(events, event, registered_fields, archived)
 
+
+def collect_committed_facts(
+    events: EventStore,
+    *,
+    thread_id: str,
+    checkpoint_event_id: str,
+    after_sequence: int,
+    registered_fields: Mapping[str, tuple[str, ...]],
+) -> dict[str, Fact]:
+    """Read original result events in the newly committed sequence range."""
+    checkpoint = _source_checkpoint(events, thread_id, checkpoint_event_id)
+    facts: dict[str, Fact] = {}
+    for event in events.iter_events(thread_id, start_sequence=after_sequence + 1, end_sequence=checkpoint.sequence):
+        if event.event_type == EventType.TOOL_RESULT:
+            facts.update(_extract_result_fields(events, event, registered_fields))
+    return facts
+
+
+def _extract_result_fields(
+    events: EventStore,
+    event: EventRecord,
+    registered_fields: Mapping[str, tuple[str, ...]],
+    archived: ToolMessage | None = None,
+) -> dict[str, Fact]:
     tool_name = event.metadata.get("tool_name")
     fields = registered_fields.get(tool_name, ()) if isinstance(tool_name, str) else ()
     if event.metadata.get("status") != "success" or not fields:

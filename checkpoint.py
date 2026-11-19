@@ -20,6 +20,7 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
     "epoch",
 
     "facts",
+    "fact_scan_sequence",
     "intents",
     "attempts",
     "environment",

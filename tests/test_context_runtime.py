@@ -940,6 +940,78 @@ def test_terminal_resume_reenters_snapshot_without_extra_model_calls(tmp_path, m
     assert events.load_content(snapshots[0])["checkpoint_event_id"] == pending.checkpoint_event_id
 
 
+def test_registered_facts_reach_round_snapshot_after_resume(tmp_path, monkeypatch, capsys):
+    from web_agent import main as cli
+
+    events, persistence, loader = runtime(tmp_path)
+    state = initial()
+    result = ToolMessage(
+        id="sample-result", name="sample_import", tool_call_id="sample-call",
+        content=json.dumps({
+            "ok": True, "tool": "sample_import",
+            "data": {"rows_imported": 120, "diagnostic": "unregistered"},
+        }),
+    )
+    recorder = persistence.event_bridge.recorder
+    event, *_ = recorder.record_message(thread_id="t", message=result)
+    duplicate, *_ = recorder.record_message(thread_id="t", message=result)
+    assert duplicate.event_id == event.event_id
+    source = persistence.checkpoint_store.save(
+        thread_id="t", checkpoint_key="before-verify", state=state, next_node="verify",
+        context_ref=persistence.context_snapshots.save(messages=state["messages"]),
+    )
+
+    def review(messages):
+        request = json.loads(messages[-1].content)
+        assert request["facts"] == [{
+            "fact_id": fact_id, "summary": "rows_imported = 120", "evidence_refs": [event.event_id],
+        }]
+        return AIMessage(content=json.dumps({
+            "progress": True, "fact_ids": [fact_id], "reason": "Import count confirmed",
+        }))
+
+    primary = Primary([review, KeyboardInterrupt()])
+
+    def factory(entry):
+        return build_graph(
+            persistence=persistence, entry_node=entry, settings=ContextSettings(100000, 1000),
+            services=services(primary), registered_fact_fields={"sample_import": ("rows_imported",)},
+        )
+
+    append = events.append
+
+    def interrupt_snapshot(**kwargs):
+        if kwargs["event_type"] == EventType.ROUND_SNAPSHOT:
+            raise RuntimeError("local snapshot interruption")
+        return append(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "append", interrupt_snapshot)
+        with pytest.raises(RuntimeError, match="local snapshot interruption"):
+            resume_thread(thread_id="t", loader=loader, graph_factory=factory)
+
+    pending = loader.load_latest(thread_id="t")
+    assert pending.next_node == "snapshot"
+    restored = pending.to_state()
+    assert restored["fact_scan_sequence"] == source.sequence
+    (fact_id,) = restored["facts"]
+    assert restored["facts"][fact_id]["evidence_refs"] == [event.event_id]
+
+    with pytest.raises(KeyboardInterrupt):
+        resume_thread(thread_id="t", loader=loader, graph_factory=factory)
+
+    snapshots = [event for event in events.iter_events("t") if event.event_type == EventType.ROUND_SNAPSHOT]
+    assert len(snapshots) == 1
+    assert events.load_content(snapshots[0])["fact_ids"] == [fact_id]
+    capsys.readouterr()
+    assert cli.main(["--snapshot-reviews", "t"], runtime_directory=tmp_path) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "事实 · 有效 1 条 · 新增 1 条 · 连续 0 大轮无新增" in lines
+    assert "理由 · Import count confirmed" in lines
+    assert f"依据 · {fact_id} · rows_imported = 120 · {event.event_id}" in lines
+    assert loader.load_latest(thread_id="t").to_state()["facts"] == restored["facts"]
+
+
 def test_console_prints_live_titles_official_replies_and_committed_tool_status(tmp_path, monkeypatch, capsys):
     from web_agent import main as cli
 

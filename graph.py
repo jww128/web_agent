@@ -1,4 +1,5 @@
 import json
+from collections.abc import Mapping
 from types import SimpleNamespace
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, messages_from_dict
@@ -7,6 +8,7 @@ from langgraph.graph import END,StateGraph
 from langgraph.prebuilt import ToolNode
 
 from web_agent.state import RoundRecord, State
+from web_agent.structured_facts import collect_committed_facts
 from web_agent.tools.compress import FLAG_RE
 from web_agent.debug_utils import show_model_reply, show_tool_results
 from web_agent.context import active_tool_call, build_context, primary_request
@@ -290,9 +292,11 @@ def build_graph(
         entry_node: str = "recon",
         settings: ContextSettings | None = None,
         services=None,
+        registered_fact_fields: Mapping[str, tuple[str, ...]] | None = None,
 ):
     settings = settings or ContextSettings.from_environment()
     services = services or _load_services(settings)
+    fact_fields = dict(registered_fact_fields or {})
     builder=StateGraph(State)
     events = persistence.checkpoint_store.event_store
     observer = ModelCallRecorder(events)
@@ -495,6 +499,22 @@ def build_graph(
 
         return invoke
 
+    def record_verify(state: State, config: RunnableConfig):
+        thread_id = config["configurable"]["thread_id"]
+        update = verify_node(state)
+        if fact_fields:
+            source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
+            if source is not None and source.next_node == "verify":
+                update["facts"] = collect_committed_facts(
+                    events, thread_id=thread_id, checkpoint_event_id=source.event_id,
+                    after_sequence=source.state.get("fact_scan_sequence", 0), registered_fields=fact_fields,
+                )
+                update["fact_scan_sequence"] = source.sequence
+        return persistence.commit(
+            thread_id=thread_id, node_name="verify", state_before=state, update=update,
+            next_node_resolver=fixed_next_node("snapshot"), round_snapshot_pending=True,
+        )
+
     def snapshot_node(state: State, config: RunnableConfig):
         thread_id = config["configurable"]["thread_id"]
         checkpoint = persistence.checkpoint_store.load_latest(thread_id=thread_id)
@@ -543,16 +563,7 @@ def build_graph(
     builder.add_node("exploit_tool", display_tool_node(
         "exploit_tool", tool_node(exploit_tools, legacy_knowledge=True), next_exploit,
     ))
-    builder.add_node(
-        "verify",
-        wrap_function_node(
-            node_name="verify",
-            node=verify_node,
-            persistence=persistence,
-            round_snapshot_pending=True,
-            next_node_resolver=fixed_next_node("snapshot"),
-        )
-    )
+    builder.add_node("verify", record_verify)
     builder.add_node("snapshot", snapshot_node)
     builder.add_node(
         "retry",
