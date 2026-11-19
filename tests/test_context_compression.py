@@ -2,8 +2,10 @@ import json
 from copy import deepcopy
 
 import pytest
+from httpx import ReadTimeout, Request
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict
 from langgraph.graph.message import add_messages
+from openai import APITimeoutError
 
 from web_agent._context_compression import _ContextCompressor
 from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference, _reference
@@ -161,21 +163,33 @@ def test_short_window_skips_model_and_writes(tmp_path):
     assert list(events.iter_events("t")) == []
 
 
-@pytest.mark.parametrize("response", [
-    AIMessage(content="not json"), AIMessage(content="{}"),
-    AIMessage(content=json.dumps(dict(target_info=1, attempts="a", leads="b", knowledge="c"))),
-    AIMessage(content=json.dumps(dict(target_info="", attempts=" ", leads="", knowledge=""))),
-    AIMessage(content=summary("x")[:-1] + ', "extra":"bad"}'),
-    AIMessage(content=summary("x")[:-1] + ', "leads":"duplicate"}'),
-    AIMessage(content="", tool_calls=[dict(id="c", name="local", args={})]),
-    HumanMessage(content=summary("wrong role")),
+@pytest.mark.parametrize(("response", "reason"), [
+    (AIMessage(content="not json"), "invalid_summary"),
+    (AIMessage(content="{}"), "invalid_summary"),
+    (AIMessage(content=json.dumps(dict(target_info=1, attempts="a", leads="b", knowledge="c"))), "invalid_summary"),
+    (AIMessage(content=json.dumps(dict(target_info="", attempts=" ", leads="", knowledge=""))), "invalid_summary"),
+    (AIMessage(content=summary("x")[:-1] + ', "extra":"bad"}'), "invalid_summary"),
+    (AIMessage(content=summary("x")[:-1] + ', "leads":"duplicate"}'), "invalid_summary"),
+    (AIMessage(content="", tool_calls=[dict(id="c", name="local", args={})]), "invalid_summary"),
+    (HumanMessage(content=summary("wrong role")), "invalid_summary"),
+    (AIMessage(content=summary("sample"), response_metadata={"finish_reason": "length"}), "summary_truncated"),
+    (AIMessage(
+        content="", response_metadata={"finish_reason": "length"},
+        invalid_tool_calls=[dict(id="c", name="local", args="{", error="incomplete")],
+    ), "summary_truncated"),
 ])
-def test_bad_summary_keeps_state_and_raw_archive(tmp_path, response):
+def test_bad_summary_keeps_state_and_raw_archive(tmp_path, response, reason):
     events, state, model = store(tmp_path), initial(), Model(response)
     original = deepcopy(state)
+    checkpoint = CheckpointStore(events).save(
+        thread_id="t", checkpoint_key="initial", state=state, next_node="compress",
+        context_ref=ContextSnapshotStore(events.blob_store).save(messages=state["messages"]),
+    )
     result = _ContextCompressor(events, model).prepare(thread_id="t", state=state, keep_recent=1)
-    assert result.status == "failed" and result.reason == "invalid_summary"
+    assert result.status == "failed" and result.reason == reason
     assert result.as_update(state) == {} and state == original
+    restored = restore(store(tmp_path))
+    assert restored.checkpoint_event_id == checkpoint.event_id and restored.to_state() == original
     assert len(model.calls) == 2
     assert len(model.calls[1][1].content) < len(model.calls[0][1].content)
     archived = [e for e in events.iter_events("t") if e.event_type == EventType.MESSAGE_ARCHIVE]
@@ -186,18 +200,25 @@ def test_bad_summary_keeps_state_and_raw_archive(tmp_path, response):
     ).message.content == original["messages"][2].content
 
 
-def test_model_failure_has_no_retry_and_keeps_current_checkpoint(tmp_path, caplog):
-    events, state, model = store(tmp_path), initial(), Model(error=RuntimeError("private provider detail"))
+@pytest.mark.parametrize(("error", "reason"), [
+    (RuntimeError("private provider detail"), "model_failed"),
+    (TimeoutError("private provider detail"), "summary_timeout"),
+    (ReadTimeout("private provider detail"), "summary_timeout"),
+    (APITimeoutError(request=Request("POST", "https://fixture.invalid/summary")), "summary_timeout"),
+])
+def test_model_failure_has_no_retry_and_keeps_current_checkpoint(tmp_path, caplog, error, reason):
+    events, state, model = store(tmp_path), initial(), Model(error=error)
     snapshots = ContextSnapshotStore(events.blob_store)
     before = CheckpointStore(events).save(
         thread_id="t", checkpoint_key="initial", state=state, next_node="compress",
         context_ref=snapshots.save(messages=state["messages"]),
     )
     result = _ContextCompressor(events, model).prepare(thread_id="t", state=state, keep_recent=1)
-    assert result.reason == "model_failed" and len(model.calls) == 1
+    assert result.status == "failed" and result.reason == reason and len(model.calls) == 1
+    assert result.as_update(state) == {}
     assert CheckpointStore(events).load_latest(thread_id="t").event_id == before.event_id
     assert restore(events).to_state() == state
-    assert "model_failed" in caplog.text and "private provider detail" not in caplog.text
+    assert reason in caplog.text and str(error) not in caplog.text
 
 
 def test_stopped_model_keeps_raw_data_and_propagates_stop(tmp_path):
@@ -331,11 +352,12 @@ def test_missing_summary_can_be_read_as_placeholder(tmp_path):
     assert parsed["缺失项"][0]["标识"] == "主体"
 
 
-def test_archive_failure_never_calls_model_or_changes_state(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error_type", [OSError, TimeoutError])
+def test_archive_failure_never_calls_model_or_changes_state(tmp_path, monkeypatch, error_type):
     events, state, model = store(tmp_path), initial(), Model()
     compressor = _ContextCompressor(events, model)
     def fail(**kwargs):
-        raise OSError("test archive failure")
+        raise error_type("test archive failure")
     monkeypatch.setattr(compressor.archives, "archive", fail)
     result = compressor.prepare(thread_id="t", state=state, keep_recent=1)
     assert result.reason == "storage_failed" and model.calls == []

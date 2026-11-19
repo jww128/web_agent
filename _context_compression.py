@@ -13,10 +13,12 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from httpx import TimeoutException
 from langchain_core.messages import (
     AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict,
 )
 from langgraph.graph.message import RemoveMessage
+from openai import APITimeoutError
 
 from web_agent._history_archive import (
     _HistoryArchiveStore, _HistoryReference, _reference,
@@ -240,11 +242,14 @@ class _ContextCompressor:
         except SummaryBatchError as exc:
             _LOG.warning("context compression failed: %s", str(exc))
             return _CompressionResult("failed", str(exc))
-        except Exception:
+        except Exception as exc:
             # 不捕获 BaseException：手动停止不应被伪装成一次普通摘要失败。
             # 日志仅记录阶段，避免把大段历史或服务端错误正文复制到日志。
-            _LOG.warning("context compression failed: %s", phase)
-            return _CompressionResult("failed", phase)
+            reason = phase
+            if phase == "model_failed" and isinstance(exc, (TimeoutError, TimeoutException, APITimeoutError)):
+                reason = "summary_timeout"
+            _LOG.warning("context compression failed: %s", reason)
+            return _CompressionResult("failed", reason)
 
     def _summarize(self, thread_id, task, history, old_summary, previous_ref, epoch, emergency):
         from web_agent.context_runtime import count_for_window
@@ -276,10 +281,12 @@ class _ContextCompressor:
                 budget=self.budget, prefix_length=1, estimated_input=measurement.tokens,
                 input_count_method=measurement.method,
             )
-            if not isinstance(response, AIMessage) or response.tool_calls or response.invalid_tool_calls:
+            if not isinstance(response, AIMessage):
                 raise SummaryBatchError("invalid_summary")
             if response.response_metadata.get("finish_reason") == "length":
                 raise SummaryBatchError("summary_truncated")
+            if response.tool_calls or response.invalid_tool_calls:
+                raise SummaryBatchError("invalid_summary")
             try:
                 return _validate_summary(response.content)
             except (ValueError, RecursionError) as exc:
