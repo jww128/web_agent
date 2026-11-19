@@ -2,27 +2,7 @@ from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import AIMessage
 from langchain_deepseek import ChatDeepSeek
 
-
-def _validate_tool_pairs(messages: list[dict]) -> None:
-    """Require one tool result for every serialized call ID within its group."""
-    pending = set()
-    for message in messages:
-        if message["role"] == "tool":
-            call_id = message.get("tool_call_id")
-            if call_id not in pending:
-                raise ValueError("工具调用与结果未完整配对：存在重复或无对应调用的结果")
-            pending.remove(call_id)
-            continue
-        if pending:
-            raise ValueError("工具调用与结果未完整配对：调用组缺少结果")
-        calls = message.get("tool_calls") if message["role"] == "assistant" else None
-        if calls:
-            ids = [call.get("id") for call in calls]
-            if any(not isinstance(call_id, str) or not call_id for call_id in ids) or len(set(ids)) != len(ids):
-                raise ValueError("工具调用与结果未完整配对：调用标识为空或重复")
-            pending.update(ids)
-    if pending:
-        raise ValueError("工具调用与结果未完整配对：调用组缺少结果")
+from web_agent.context import _validate_tool_pairs
 
 
 class DeepSeekToolChat(ChatDeepSeek):

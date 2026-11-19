@@ -72,6 +72,11 @@ class ContextSettings:
             ) from exc
 
 
+def _estimate_serialized_input(value: object, message_count: int) -> int:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return len(raw.encode("utf-8")) + 32 * message_count + 64
+
+
 def estimate_input(messages, tools=(), extra=None):
     """按 UTF-8 字节保守估算文本输入，同时计入消息及工具协议开销。
 
@@ -85,8 +90,7 @@ def estimate_input(messages, tools=(), extra=None):
             "content", "name", "tool_call_id", "tool_calls", "additional_kwargs",
         ) if k in data and data[k]})
     schemas = [convert_to_openai_tool(t) for t in tools]
-    raw = json.dumps([wire, schemas, extra], ensure_ascii=False, sort_keys=True)
-    return len(raw.encode("utf-8")) + 32 * len(messages) + 64
+    return _estimate_serialized_input([wire, schemas, extra], len(messages))
 
 
 @dataclass(frozen=True, slots=True)
