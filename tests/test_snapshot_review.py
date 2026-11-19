@@ -1,5 +1,7 @@
 import pytest
 
+from web_agent.checkpoint import CheckpointStore
+from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_store import BlobStore, EventStore, EventType
 from web_agent.snapshot_review import snapshot_review_lines
 
@@ -108,3 +110,88 @@ def test_unobserved_rounds_break_the_streak(events, status, label):
 
 def test_unknown_task_reports_no_snapshots(events):
     assert snapshot_review_lines(events, THREAD) == ["该任务暂无已记录的轮末 Snapshot。"]
+
+
+def test_compare_selected_rounds_uses_their_committed_facts(events, capsys):
+    from web_agent.main import main
+
+    checkpoints = CheckpointStore(events)
+    context_ref = ContextSnapshotStore(events.blob_store).save(messages=[])
+    for round_number, state in (
+        (1, {"facts": {"old": {
+            "kind": "verified", "summary": "Old record", "evidence_refs": ["old-source"],
+        }}}),
+        (3, {"fact_scan_status": "scanned", "facts": {"new": {
+            "kind": "verified", "summary": "Corrected\nrecord", "evidence_refs": ["new-source"],
+        }}}),
+    ):
+        saved = checkpoints.save(
+            thread_id=THREAD, checkpoint_key=f"fixture-{round_number}",
+            state={**state, "tier": round_number}, next_node=None,
+            context_ref=context_ref, round_snapshot_pending=True,
+        )
+        checkpoints.ensure_round_snapshot(thread_id=THREAD, checkpoint_event_id=saved.event_id)
+
+    before = list(events.iter_events(THREAD))
+    directory = events.database_path.parent
+    assert main(["--snapshot-reviews", THREAD, "--compare-rounds", "1", "3"], runtime_directory=directory) == 0
+    output = capsys.readouterr().out
+    assert "采集 状态未知 · 有效事实 1 条" in output
+    assert "采集 已扫描 · 有效事实 1 条" in output
+    assert "新增 · 1 条\n  new · Corrected record · new-source" in output
+    assert "退出有效集合 · 1 条\n  old · Old record · old-source" in output
+    assert main(["--snapshot-reviews", THREAD, "--compare-rounds", "1", "2"], runtime_directory=directory) == 1
+    assert "第 2 大轮暂无已记录的 Snapshot" in capsys.readouterr().err
+    assert list(events.iter_events(THREAD)) == before
+
+
+def test_manual_grade_keeps_original_snapshot_and_model_opinion(events, capsys):
+    from web_agent.main import main
+
+    snapshot = add_snapshot(events, 1, [])
+    add_snapshot(events, 2, [])
+    events.append(
+        thread_id=THREAD, event_type=EventType.ROUND_SNAPSHOT_REVIEW,
+        content={
+            "snapshot_id": snapshot.event_id, "round": 1, "status": "reviewed",
+            "progress": True, "reason": "Sample import confirmed", "evidence": [],
+        },
+    )
+    original = list(events.iter_events(THREAD))
+    directory = events.database_path.parent
+
+    def set_grade(round_number, grade, *, thread_id=THREAD):
+        args = ["--snapshot-reviews", thread_id, "--set-snapshot-grade", str(round_number), grade]
+        return main(args, runtime_directory=directory)
+
+    assert set_grade(1, "progress", thread_id="another-fixture") == 1
+    assert set_grade(2, "progress") == 0
+    assert "复盘等级 · 进展性快照（人工）" in snapshot_review_lines(events, THREAD)
+    assert set_grade(2, "ordinary") == 0
+    assert set_grade(1, "ordinary") == 0
+
+    lines = snapshot_review_lines(events, THREAD)
+    assert lines.count("复盘等级 · 普通快照（人工）") == 2
+    assert "复盘等级 · 进展性快照（人工）" not in lines
+    assert "模型意见 · 有阶段性进展" in lines
+    assert "理由 · Sample import confirmed" in lines
+    stored = list(events.iter_events(THREAD))
+    assert stored[:len(original)] == original
+    assert [event.event_type for event in stored[len(original):]] == [EventType.ROUND_SNAPSHOT_REVIEW_GRADE] * 3
+    assert list(events.iter_events("another-fixture")) == []
+
+
+@pytest.mark.parametrize("args", [
+    ["--compare-rounds", "1", "2"],
+    ["--snapshot-reviews", THREAD, "--compare-rounds", "2", "1"],
+    ["--snapshot-reviews", THREAD, "--set-snapshot-grade", "1", "unrecognized"],
+    ["--snapshot-reviews", THREAD, "--set-snapshot-grade", "0", "ordinary"],
+])
+def test_invalid_snapshot_action_is_rejected_before_storage(tmp_path, args):
+    from web_agent.main import main
+
+    directory = tmp_path / "runtime"
+    with pytest.raises(SystemExit) as error:
+        main(args, runtime_directory=directory)
+    assert error.value.code == 2
+    assert not directory.exists()

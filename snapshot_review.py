@@ -14,11 +14,22 @@ SNAPSHOT_REVIEW_EXTRA = {
     "thinking": {"type": "enabled"},
     "response_format": {"type": "json_object"},
 }
+SNAPSHOT_REVIEW_GRADES = {"ordinary": "普通快照", "progress": "进展性快照"}
 SNAPSHOT_REVIEW_INSTRUCTION = (
     "根据当前快照的已验证事实判断是否取得值得记录的阶段性进展。"
     "只返回 JSON 对象，字段为 progress（布尔值）、fact_ids（依据的事实 ID 数组）、reason（简短理由）。"
     "只引用当前快照提供的 ID。如果 progress 为 true，至少引用一条事实。"
 )
+
+
+def _scan_status_label(status: object) -> str:
+    if status == "scanned":
+        return "已扫描"
+    return "未启用" if status == "disabled" else "状态未知"
+
+
+def _single_line(value: str) -> str:
+    return " ".join("".join(char if char.isprintable() else " " for char in value).split())
 
 
 def _validate_review(response: BaseMessage, fact_ids: set[str]) -> dict[str, Any]:
@@ -102,12 +113,16 @@ def record_snapshot_review(
 def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
     snapshots = []
     reviews = {}
+    grades = {}
     for event in events.iter_events(thread_id):
         if event.event_type == EventType.ROUND_SNAPSHOT:
             snapshots.append((event.event_id, events.load_content(event)))
         elif event.event_type == EventType.ROUND_SNAPSHOT_REVIEW:
             review = events.load_content(event)
             reviews[review["snapshot_id"]] = review
+        elif event.event_type == EventType.ROUND_SNAPSHOT_REVIEW_GRADE:
+            grade = events.load_content(event)
+            grades[grade["snapshot_id"]] = grade["grade"]
 
     lines = []
     previous_scanned_round = None
@@ -120,8 +135,8 @@ def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
             lines.append("")
         lines.append(f"第 {round_number} 大轮 · Snapshot {snapshot_id}")
         scan_status = snapshot.get("fact_scan_status")
+        lines.append(f"采集 · {_scan_status_label(scan_status)}")
         if scan_status == "scanned":
-            lines.append("采集 · 已扫描")
             if previous_scanned_round == round_number - 1:
                 additions = len(facts - previous_facts)
                 rounds_without_additions = 0 if additions else rounds_without_additions + 1
@@ -136,11 +151,12 @@ def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
                 lines.append(f"事实 · 当前 {len(facts)} 条 · 从此轮建立比较基线")
             previous_scanned_round, previous_facts = round_number, facts
         else:
-            lines.append("采集 · 未启用" if scan_status == "disabled" else "采集 · 状态未知")
             lines.append(f"事实 · 当前 {len(facts)} 条")
             rounds_without_additions = 0
             previous_scanned_round = None
 
+        if snapshot_id in grades:
+            lines.append(f"复盘等级 · {SNAPSHOT_REVIEW_GRADES[grades[snapshot_id]]}（人工）")
         record = reviews.get(snapshot_id)
         if record is None:
             continue
@@ -150,10 +166,70 @@ def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
             lines.append(record["diagnostic"])
         else:
             conclusion = "有阶段性进展" if record["progress"] else "维持普通快照"
-            reason = "".join(char if char.isprintable() else " " for char in record["reason"])
             lines.append(f"模型意见 · {conclusion}")
-            lines.append("理由 · " + " ".join(reason.split()))
+            lines.append(f"理由 · {_single_line(record['reason'])}")
             for item in record["evidence"]:
                 refs = ", ".join(item["evidence_refs"])
                 lines.append(f"依据 · {item['fact_id']} · {item['summary']} · {refs}")
     return lines or ["该任务暂无已记录的轮末 Snapshot。"]
+
+
+def _round_snapshot(events: EventStore, thread_id: str, round_number: int) -> EventRecord:
+    event = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"round-snapshot:{round_number}")
+    if event is None or event.event_type != EventType.ROUND_SNAPSHOT:
+        raise LookupError(f"第 {round_number} 大轮暂无已记录的 Snapshot")
+    return event
+
+
+def set_snapshot_review_grade(events: EventStore, thread_id: str, round_number: int, grade: str) -> str:
+    label = SNAPSHOT_REVIEW_GRADES[grade]
+    snapshot = _round_snapshot(events, thread_id, round_number)
+    events.append(
+        thread_id=thread_id, event_type=EventType.ROUND_SNAPSHOT_REVIEW_GRADE,
+        content={"schema_version": 1, "snapshot_id": snapshot.event_id, "grade": grade},
+    )
+    return label
+
+
+def _snapshot_facts(
+    events: EventStore, snapshot: EventRecord, checkpoint_id: object,
+) -> Mapping[str, Fact]:
+    checkpoint = events.get_event(checkpoint_id) if isinstance(checkpoint_id, str) else None
+    if (
+        checkpoint is None
+        or checkpoint.thread_id != snapshot.thread_id
+        or checkpoint.event_type != EventType.CHECKPOINT
+        or checkpoint.sequence >= snapshot.sequence
+    ):
+        return {}
+    return events.load_content(checkpoint)["state"].get("facts", {})
+
+
+def snapshot_diff_lines(events: EventStore, thread_id: str, base_round: int, later_round: int) -> list[str]:
+    lines = []
+    selected = []
+    for round_number in (base_round, later_round):
+        event = _round_snapshot(events, thread_id, round_number)
+        snapshot = events.load_content(event)
+        facts = set(snapshot["fact_ids"])
+        status = _scan_status_label(snapshot.get("fact_scan_status"))
+        lines.append(f"第 {round_number} 大轮 · Snapshot {event.event_id} · 采集 {status} · 有效事实 {len(facts)} 条")
+        selected.append((event, snapshot.get("checkpoint_event_id"), facts))
+
+    (base_event, base_ref, base_facts), (later_event, later_ref, later_facts) = selected
+    for label, changes, event, checkpoint_id in (
+        ("新增", later_facts - base_facts, later_event, later_ref),
+        ("退出有效集合", base_facts - later_facts, base_event, base_ref),
+    ):
+        lines.append(f"{label} · {len(changes)} 条")
+        if not changes:
+            continue
+        details = _snapshot_facts(events, event, checkpoint_id)
+        for fact_id in sorted(changes):
+            fact = details.get(fact_id)
+            if fact is None:
+                lines.append(f"  {fact_id} · 详情不可用")
+            else:
+                refs = ", ".join(fact["evidence_refs"]) or "无证据引用"
+                lines.append(f"  {fact_id} · {_single_line(fact['summary'])} · {refs}")
+    return lines

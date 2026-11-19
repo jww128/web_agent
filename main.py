@@ -18,7 +18,9 @@ from web_agent.graph_event_bridge import NodeOutputRecorder
 from web_agent.message_rebuilder import MessageRebuilder
 from web_agent.node_persistence import NodePersistence
 from web_agent.recovery_view import RecoveryLoader
-from web_agent.snapshot_review import snapshot_review_lines
+from web_agent.snapshot_review import (
+    SNAPSHOT_REVIEW_GRADES, set_snapshot_review_grade, snapshot_diff_lines, snapshot_review_lines,
+)
 from web_agent.state import State, make_initial_state
 from web_agent.state_projector import StateProjector
 
@@ -64,6 +66,15 @@ def _make_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--snapshot-reviews", metavar="THREAD_ID", type=_non_empty,
         help="查看任务的轮末事实变化和 Snapshot 评估记录",
+    )
+    review_action = parser.add_mutually_exclusive_group()
+    review_action.add_argument(
+        "--compare-rounds", nargs=2, metavar=("BASE", "ROUND"), type=int,
+        help="与 --snapshot-reviews 一起使用，对比指定的两个大轮",
+    )
+    review_action.add_argument(
+        "--set-snapshot-grade", nargs=2, metavar=("ROUND", "GRADE"),
+        help="与 --snapshot-reviews 一起使用，设置人工复盘等级（ordinary 或 progress）",
     )
     parser.add_argument(
         "--tip", default=None,
@@ -129,7 +140,21 @@ def main(
     if args.resume is not None and args.tip is not None:
         parser.error("--resume 不能指定 --tip；恢复时使用已保存的上下文")
     if args.snapshot_reviews is not None and (args.target is not None or args.tip is not None):
-        parser.error("--snapshot-reviews 只接受任务 ID")
+        parser.error("--snapshot-reviews 与目标和 --tip 不能同时使用")
+    if (args.compare_rounds or args.set_snapshot_grade) and args.snapshot_reviews is None:
+        parser.error("快照对比和定级需要 --snapshot-reviews THREAD_ID")
+    if args.compare_rounds:
+        base_round, later_round = args.compare_rounds
+        if not 1 <= base_round < later_round:
+            parser.error("--compare-rounds 要求按先后顺序指定两个正整数大轮")
+    if args.set_snapshot_grade:
+        round_text, grade = args.set_snapshot_grade
+        try:
+            grade_round = int(round_text)
+        except ValueError:
+            parser.error("--set-snapshot-grade 要求指定正整数大轮")
+        if grade_round < 1 or grade not in SNAPSHOT_REVIEW_GRADES:
+            parser.error("--set-snapshot-grade 要求正整数大轮和 ordinary 或 progress 等级")
 
     target = args.target
     tip = args.tip
@@ -156,13 +181,24 @@ def main(
         )
         if args.snapshot_reviews is not None and not (directory / "events.sqlite3").is_file():
             print("该任务暂无已记录的轮末 Snapshot。", flush=True)
-            return 0
+            return 1 if args.compare_rounds or args.set_snapshot_grade else 0
         events = EventStore(
             database_path=directory / "events.sqlite3",
             blob_store=BlobStore(directory / "blobs"),
         )
         if args.snapshot_reviews is not None:
-            print("\n".join(snapshot_review_lines(events, args.snapshot_reviews)), flush=True)
+            try:
+                if args.set_snapshot_grade:
+                    label = set_snapshot_review_grade(events, args.snapshot_reviews, grade_round, grade)
+                    lines = [f"第 {grade_round} 大轮 · 人工复盘等级已设为{label}"]
+                elif args.compare_rounds:
+                    lines = snapshot_diff_lines(events, args.snapshot_reviews, *args.compare_rounds)
+                else:
+                    lines = snapshot_review_lines(events, args.snapshot_reviews)
+            except LookupError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            print("\n".join(lines), flush=True)
             return 0
         recorder = EventRecorder(events)
         checkpoints = CheckpointStore(events)

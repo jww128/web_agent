@@ -18,6 +18,7 @@ class EventType(StrEnum):
     CONTEXT_COMPRESSION = "context_compression"
     ROUND_SNAPSHOT = "round_snapshot"
     ROUND_SNAPSHOT_REVIEW = "round_snapshot_review"
+    ROUND_SNAPSHOT_REVIEW_GRADE = "round_snapshot_review_grade"
     """
     Python 高级语法：StrEnum
 
