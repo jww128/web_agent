@@ -16,6 +16,9 @@ from typing import Any, Iterator, Mapping
 
 class EventType(StrEnum):
     CONTEXT_COMPRESSION = "context_compression"
+    BRANCH_SUMMARY_SCOPE = "branch_summary_scope"
+    BRANCH_SUMMARY_STARTED = "branch_summary_started"
+    BRANCH_SUMMARY_FINISHED = "branch_summary_finished"
     ROUND_SNAPSHOT = "round_snapshot"
     ROUND_SNAPSHOT_REVIEW = "round_snapshot_review"
     ROUND_SNAPSHOT_REVIEW_GRADE = "round_snapshot_review_grade"
