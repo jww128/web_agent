@@ -110,7 +110,7 @@ def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
             reviews[review["snapshot_id"]] = review
 
     lines = []
-    previous_round = 0
+    previous_scanned_round = None
     previous_facts: set[str] = set()
     rounds_without_additions = 0
     for snapshot_id, snapshot in snapshots:
@@ -119,17 +119,27 @@ def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
         if lines:
             lines.append("")
         lines.append(f"第 {round_number} 大轮 · Snapshot {snapshot_id}")
-        if round_number == previous_round + 1:
-            additions = len(facts - previous_facts)
-            rounds_without_additions = 0 if additions else rounds_without_additions + 1
-            lines.append(
-                f"事实 · 有效 {len(facts)} 条 · 新增 {additions} 条"
-                f" · 连续 {rounds_without_additions} 大轮无新增"
-            )
+        scan_status = snapshot.get("fact_scan_status")
+        if scan_status == "scanned":
+            lines.append("采集 · 已扫描")
+            if previous_scanned_round == round_number - 1:
+                additions = len(facts - previous_facts)
+                rounds_without_additions = 0 if additions else rounds_without_additions + 1
+                lines.append(
+                    f"事实 · 有效 {len(facts)} 条 · 新增 {additions} 条"
+                    f" · 连续 {rounds_without_additions} 大轮无新增"
+                )
+                if rounds_without_additions == 3:
+                    lines.append("复盘提示 · 连续 3 大轮无新增事实")
+            else:
+                rounds_without_additions = 0
+                lines.append(f"事实 · 当前 {len(facts)} 条 · 从此轮建立比较基线")
+            previous_scanned_round, previous_facts = round_number, facts
         else:
+            lines.append("采集 · 未启用" if scan_status == "disabled" else "采集 · 状态未知")
+            lines.append(f"事实 · 当前 {len(facts)} 条")
             rounds_without_additions = 0
-            lines.append(f"事实 · 当前 {len(facts)} 条 · 从此轮建立比较基线")
-        previous_round, previous_facts = round_number, facts
+            previous_scanned_round = None
 
         record = reviews.get(snapshot_id)
         if record is None:

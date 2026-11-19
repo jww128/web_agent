@@ -904,13 +904,23 @@ def test_ten_completed_rounds_and_separate_terminal_segment(tmp_path):
 
 
 @pytest.mark.parametrize("after_publish", [False, True])
-def test_terminal_resume_reenters_snapshot_without_extra_model_calls(tmp_path, monkeypatch, after_publish):
+@pytest.mark.parametrize(("fact_fields", "scan_status"), [
+    (None, "disabled"),
+    ({"sample_import": ()}, "disabled"),
+    ({"sample_import": ("rows_imported",)}, "unknown"),
+])
+def test_terminal_resume_reenters_snapshot_without_extra_model_calls(
+    tmp_path, monkeypatch, after_publish, fact_fields, scan_status,
+):
     events, persistence, loader = runtime(tmp_path)
     settings = ContextSettings(100000, 1000)
     primary = Primary([])
 
     def factory(entry):
-        return build_graph(persistence=persistence, entry_node=entry, settings=settings, services=services(primary))
+        return build_graph(
+            persistence=persistence, entry_node=entry, settings=settings, services=services(primary),
+            registered_fact_fields=fact_fields,
+        )
 
     append = events.append
 
@@ -927,17 +937,20 @@ def test_terminal_resume_reenters_snapshot_without_extra_model_calls(tmp_path, m
     with monkeypatch.context() as patch:
         patch.setattr(events, "append", interrupted)
         with pytest.raises(RuntimeError, match="local snapshot interruption"):
-            graph.invoke({**initial(), "tier": 10}, CONFIG)
+            graph.invoke({**initial(), "tier": 10, "fact_scan_status": "scanned"}, CONFIG)
 
     pending = loader.load_latest(thread_id="t")
     assert pending.next_node == "snapshot"
+    assert pending.to_state()["fact_scan_status"] == scan_status
     result = resume_thread(thread_id="t", loader=loader, graph_factory=factory)
     assert result["tier"] == 11
     assert primary.calls == []
     assert loader.load_latest(thread_id="t").next_node is None
     snapshots = [event for event in events.iter_events("t") if event.event_type == EventType.ROUND_SNAPSHOT]
     assert len(snapshots) == 1
-    assert events.load_content(snapshots[0])["checkpoint_event_id"] == pending.checkpoint_event_id
+    snapshot = events.load_content(snapshots[0])
+    assert snapshot["checkpoint_event_id"] == pending.checkpoint_event_id
+    assert snapshot["fact_scan_status"] == scan_status
 
 
 def test_registered_facts_reach_round_snapshot_after_resume(tmp_path, monkeypatch, capsys):
@@ -994,6 +1007,7 @@ def test_registered_facts_reach_round_snapshot_after_resume(tmp_path, monkeypatc
     assert pending.next_node == "snapshot"
     restored = pending.to_state()
     assert restored["fact_scan_sequence"] == source.sequence
+    assert restored["fact_scan_status"] == "scanned"
     (fact_id,) = restored["facts"]
     assert restored["facts"][fact_id]["evidence_refs"] == [event.event_id]
 
@@ -1002,11 +1016,14 @@ def test_registered_facts_reach_round_snapshot_after_resume(tmp_path, monkeypatc
 
     snapshots = [event for event in events.iter_events("t") if event.event_type == EventType.ROUND_SNAPSHOT]
     assert len(snapshots) == 1
-    assert events.load_content(snapshots[0])["fact_ids"] == [fact_id]
+    snapshot = events.load_content(snapshots[0])
+    assert snapshot["fact_ids"] == [fact_id]
+    assert snapshot["fact_scan_status"] == "scanned"
     capsys.readouterr()
     assert cli.main(["--snapshot-reviews", "t"], runtime_directory=tmp_path) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert "事实 · 有效 1 条 · 新增 1 条 · 连续 0 大轮无新增" in lines
+    assert "采集 · 已扫描" in lines
+    assert "事实 · 当前 1 条 · 从此轮建立比较基线" in lines
     assert "理由 · Import count confirmed" in lines
     assert f"依据 · {fact_id} · rows_imported = 120 · {event.event_id}" in lines
     assert loader.load_latest(thread_id="t").to_state()["facts"] == restored["facts"]

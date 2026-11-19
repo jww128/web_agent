@@ -12,21 +12,24 @@ def events(tmp_path):
     return EventStore(tmp_path / "events.sqlite3", BlobStore(tmp_path / "blobs"))
 
 
-def add_snapshot(events, round_number, fact_ids):
+def add_snapshot(events, round_number, fact_ids, scan_status="scanned"):
+    content = {"schema_version": 1, "round": round_number, "fact_ids": fact_ids}
+    if scan_status is not None:
+        content["fact_scan_status"] = scan_status
     return events.append(
         thread_id=THREAD, event_type=EventType.ROUND_SNAPSHOT,
         dedupe_key=f"round-snapshot:{round_number}",
-        content={"schema_version": 1, "round": round_number, "fact_ids": fact_ids},
+        content=content,
     )
 
 
-def test_report_counts_additions_from_all_snapshots_and_preserves_reviews(events, capsys):
+def test_report_counts_additions_from_scanned_snapshots_and_preserves_reviews(events, capsys):
     from web_agent.main import main
 
     snapshots = [
         add_snapshot(events, round_number, fact_ids)
         for round_number, fact_ids in enumerate(
-            [["a", "b"], ["b", "a"], ["a"], ["a"], ["a", "c"]], start=1,
+            [["a", "b"], ["b", "a"], ["a"], ["a"], ["a"], ["a", "c"]], start=1,
         )
     ]
     events.append(
@@ -42,12 +45,18 @@ def test_report_counts_additions_from_all_snapshots_and_preserves_reviews(events
     lines = snapshot_review_lines(events, THREAD)
 
     assert [line for line in lines if line.startswith("事实 ·")] == [
-        "事实 · 有效 2 条 · 新增 2 条 · 连续 0 大轮无新增",
+        "事实 · 当前 2 条 · 从此轮建立比较基线",
         "事实 · 有效 2 条 · 新增 0 条 · 连续 1 大轮无新增",
         "事实 · 有效 1 条 · 新增 0 条 · 连续 2 大轮无新增",
         "事实 · 有效 1 条 · 新增 0 条 · 连续 3 大轮无新增",
+        "事实 · 有效 1 条 · 新增 0 条 · 连续 4 大轮无新增",
         "事实 · 有效 2 条 · 新增 1 条 · 连续 0 大轮无新增",
     ]
+    assert lines.count("采集 · 已扫描") == len(snapshots)
+    assert lines.count("复盘提示 · 连续 3 大轮无新增事实") == 1
+    assert lines.index("复盘提示 · 连续 3 大轮无新增事实") == lines.index(
+        f"第 4 大轮 · Snapshot {snapshots[3].event_id}"
+    ) + 3
     assert lines.index("理由 · Sample import confirmed") > lines.index(
         f"第 3 大轮 · Snapshot {snapshots[2].event_id}"
     )
@@ -68,6 +77,33 @@ def test_missing_round_breaks_the_observation_streak(events):
         "事实 · 当前 0 条 · 从此轮建立比较基线",
         "事实 · 有效 0 条 · 新增 0 条 · 连续 1 大轮无新增",
     ]
+
+
+@pytest.mark.parametrize(("status", "label"), [
+    ("disabled", "采集 · 未启用"),
+    ("unknown", "采集 · 状态未知"),
+    (None, "采集 · 状态未知"),
+])
+def test_unobserved_rounds_break_the_streak(events, status, label):
+    for round_number in range(1, 4):
+        add_snapshot(events, round_number, [])
+    for round_number in range(4, 8):
+        add_snapshot(events, round_number, [], scan_status=status)
+    add_snapshot(events, 8, [])
+    add_snapshot(events, 9, [])
+
+    lines = snapshot_review_lines(events, THREAD)
+
+    assert lines.count(label) == 4
+    assert [line for line in lines if line.startswith("事实 ·")] == [
+        "事实 · 当前 0 条 · 从此轮建立比较基线",
+        "事实 · 有效 0 条 · 新增 0 条 · 连续 1 大轮无新增",
+        "事实 · 有效 0 条 · 新增 0 条 · 连续 2 大轮无新增",
+        *["事实 · 当前 0 条"] * 4,
+        "事实 · 当前 0 条 · 从此轮建立比较基线",
+        "事实 · 有效 0 条 · 新增 0 条 · 连续 1 大轮无新增",
+    ]
+    assert "复盘提示 · 连续 3 大轮无新增事实" not in lines
 
 
 def test_unknown_task_reports_no_snapshots(events):

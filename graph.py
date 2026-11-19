@@ -296,7 +296,7 @@ def build_graph(
 ):
     settings = settings or ContextSettings.from_environment()
     services = services or _load_services(settings)
-    fact_fields = dict(registered_fact_fields or {})
+    fact_fields = {name: fields for name, fields in (registered_fact_fields or {}).items() if fields}
     builder=StateGraph(State)
     events = persistence.checkpoint_store.event_store
     observer = ModelCallRecorder(events)
@@ -502,7 +502,9 @@ def build_graph(
     def record_verify(state: State, config: RunnableConfig):
         thread_id = config["configurable"]["thread_id"]
         update = verify_node(state)
-        if fact_fields:
+        if not fact_fields:
+            update["fact_scan_status"] = "disabled"
+        else:
             source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
             if source is not None and source.next_node == "verify":
                 update["facts"] = collect_committed_facts(
@@ -510,6 +512,9 @@ def build_graph(
                     after_sequence=source.state.get("fact_scan_sequence", 0), registered_fields=fact_fields,
                 )
                 update["fact_scan_sequence"] = source.sequence
+                update["fact_scan_status"] = "scanned"
+            else:
+                update["fact_scan_status"] = "unknown"
         return persistence.commit(
             thread_id=thread_id, node_name="verify", state_before=state, update=update,
             next_node_resolver=fixed_next_node("snapshot"), round_snapshot_pending=True,

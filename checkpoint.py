@@ -21,6 +21,7 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
 
     "facts",
     "fact_scan_sequence",
+    "fact_scan_status",
     "intents",
     "attempts",
     "environment",
@@ -162,21 +163,26 @@ class CheckpointStore:
         if round_number is None:
             return None
 
+        state = payload["state"]
         verified = {
-            fact_id: fact for fact_id, fact in payload["state"].get("facts", {}).items()
+            fact_id: fact for fact_id, fact in state.get("facts", {}).items()
             if fact["kind"] == "verified"
         }
         superseded = {fact_id for fact in verified.values() for fact_id in fact.get("supersedes", [])}
+        snapshot = {
+            "schema_version": 1,
+            "round": round_number,
+            "checkpoint_event_id": checkpoint.event_id,
+            "fact_ids": sorted(verified.keys() - superseded),
+        }
+        if "fact_scan_status" in state:
+            snapshot["fact_scan_status"] = state["fact_scan_status"]
+
         return self.event_store.append(
             thread_id=checkpoint.thread_id,
             event_type=EventType.ROUND_SNAPSHOT,
             dedupe_key=f"round-snapshot:{round_number}",
-            content={
-                "schema_version": 1,
-                "round": round_number,
-                "checkpoint_event_id": checkpoint.event_id,
-                "fact_ids": sorted(verified.keys() - superseded),
-            },
+            content=snapshot,
         )
 
     def load_latest(
