@@ -469,6 +469,84 @@ def test_repeated_boundary_same_window_is_idempotent(tmp_path):
     assert len(list(events.iter_events("t"))) == before
 
 
+def test_resume_reuses_prepared_window_after_checkpoint_write_failure(tmp_path, monkeypatch):
+    events, persistence, loader = runtime(tmp_path)
+    state = initial()
+    summarizer = Summarizer()
+    settings = ContextSettings(100000, 1000, .001)
+    observed = []
+
+    def inspect_window(state):
+        observed.append(state)
+        return {}
+
+    def graph_factory(entry):
+        node = ContextBoundary(
+            settings=settings, persistence=persistence, summarizer=summarizer,
+            request_builder=build_context, tools=[], stage="inspect_window",
+        )
+        graph = StateGraph(State)
+        graph.add_node(node.node_name, node.invoke)
+        graph.add_node("inspect_window", inspect_window)
+        graph.add_edge(node.node_name, "inspect_window")
+        graph.add_edge("inspect_window", END)
+        return compile_from_entry(graph, entry_node=entry)
+
+    initial_checkpoint = persistence.checkpoint_store.save(
+        thread_id="t", checkpoint_key="initial", state=state, next_node="context_inspect_window",
+        context_ref=persistence.context_snapshots.save(messages=state["messages"]),
+    )
+    before = loader.load_latest(thread_id="t").to_state()
+    append = events.append
+    pending = None
+
+    def fail_checkpoint(**kwargs):
+        nonlocal pending
+        if kwargs["event_type"] == EventType.CHECKPOINT:
+            pending = kwargs["content"]
+            raise OSError("fixture checkpoint write failure")
+        return append(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "append", fail_checkpoint)
+        with pytest.raises(OSError, match="fixture checkpoint write failure"):
+            resume_thread(thread_id="t", loader=loader, graph_factory=graph_factory)
+
+    assert observed == []
+    assert summarizer.calls == 1
+    prepared_ref = pending["state"]["summary_ref"]
+    prepared_context = pending["context_ref"]
+
+    events, persistence, loader = runtime(tmp_path)
+    restored = loader.load_latest(thread_id="t")
+    assert restored.checkpoint_event_id == initial_checkpoint.event_id
+    assert restored.next_node == "context_inspect_window"
+    assert restored.to_state() == before
+    assert events.get_event(prepared_ref["archive_event_id"]).event_type == EventType.MESSAGE_ARCHIVE
+    summarizer = Summarizer(error=AssertionError("already prepared summary must be reused"))
+
+    result = resume_thread(thread_id="t", loader=loader, graph_factory=graph_factory)
+
+    saved = loader.load_latest(thread_id="t")
+    assert saved.next_node == "inspect_window"
+    assert saved.to_state() == result
+    assert result["epoch"] == before["epoch"] + 1
+    assert result["summary_ref"] == prepared_ref
+    assert [message.id for message in result["messages"]] == ["sys", "task", *[f"tail-{i}" for i in range(12)]]
+    assert persistence.checkpoint_store.load_latest(thread_id="t").context_ref == prepared_context
+    assert observed == [result]
+
+    stored = list(events.iter_events("t"))
+    assert [event.event_id for event in stored if event.event_type == EventType.CHECKPOINT] == [
+        initial_checkpoint.event_id, saved.checkpoint_event_id,
+    ]
+    _, persistence, loader = runtime(tmp_path)
+    assert resume_thread(thread_id="t", loader=loader, graph_factory=graph_factory) == result
+    assert observed == [result, result]
+    assert summarizer.calls == 0
+    assert list(events.iter_events("t")) == stored
+
+
 def test_overflow_failed_compression_saves_full_snapshot_and_stops(tmp_path):
     _, persistence, loader = runtime(tmp_path)
     state, model = initial(long=True), Summarizer(error=RuntimeError("unavailable"))

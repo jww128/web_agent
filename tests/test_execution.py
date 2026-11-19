@@ -1,6 +1,6 @@
 import pytest
 
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
@@ -15,6 +15,7 @@ from web_agent.message_rebuilder import MessageRebuilder
 from web_agent.node_persistence import NodePersistence, fixed_next_node
 from web_agent.node_wrappers import wrap_function_node, wrap_runnable_node
 from web_agent.recovery_view import RecoveryLoader
+from web_agent.snapshot_review import snapshot_review_lines
 from web_agent.state import State, make_initial_state
 from web_agent.state_projector import StateProjector
 
@@ -211,6 +212,79 @@ def test_resume_completes_interrupted_round_snapshot(tmp_path, monkeypatch, next
     stored = list(events.iter_events("fixture"))
     assert [event.event_type for event in stored] == [EventType.CHECKPOINT, EventType.ROUND_SNAPSHOT]
     assert events.load_content(stored[-1])["checkpoint_event_id"] == stored[0].event_id
+
+
+def test_round_review_uses_only_committed_facts_after_repeated_recovery(tmp_path, monkeypatch):
+    events, checkpoints, persistence, _ = make_runtime(tmp_path)
+    thread_id = "sample-import"
+    messages = [
+        SystemMessage(id="fixture-system", content="Review sample import records."),
+        HumanMessage(id="fixture-task", content="The verified sample contains 12 rows."),
+    ]
+    evidence, *_ = persistence.event_bridge.recorder.record_message(thread_id=thread_id, message=messages[1])
+    fact = {
+        "id": "sample-count", "kind": "verified", "summary": "sample rows = 12", "source": "human",
+        "evidence_refs": [evidence.event_id], "confidence": 1.0, "stage": "fixture",
+        "created_at": evidence.created_at, "supersedes": [],
+    }
+    state = make_initial_state(target="sample", goal="Review sample records", messages=messages)
+    state.update(tier=1, fact_scan_status="scanned", facts={fact["id"]: fact})
+
+    first = checkpoints.save(
+        thread_id=thread_id, checkpoint_key="round-1", state=state, next_node="observe",
+        context_ref=persistence.context_snapshots.save(messages=state["messages"]), round_snapshot_pending=True,
+    )
+    checkpoints.ensure_round_snapshot(thread_id=thread_id, checkpoint_event_id=first.event_id)
+    state = {**state, "tier": 2, "messages": [
+        *messages, AIMessage(id="fixture-repeat", content="The verified count is still 12."),
+    ]}
+    second = checkpoints.save(
+        thread_id=thread_id, checkpoint_key="round-2", state=state, next_node=None,
+        context_ref=persistence.context_snapshots.save(messages=state["messages"]), round_snapshot_pending=True,
+    )
+
+    append = events.append
+
+    def fail_checkpoint(**kwargs):
+        if kwargs["event_type"] == EventType.CHECKPOINT:
+            raise OSError("fixture round commit failed")
+        return append(**kwargs)
+
+    candidate = {**fact, "id": "uncommitted-count", "summary": "sample rows = 20", "supersedes": [fact["id"]]}
+    with monkeypatch.context() as patch:
+        patch.setattr(events, "append", fail_checkpoint)
+        with pytest.raises(OSError, match="fixture round commit failed"):
+            persistence.commit(
+                thread_id=thread_id, node_name="observe", state_before=state,
+                update={"tier": 3, "facts": {candidate["id"]: candidate}, "messages": [
+                    AIMessage(id="fixture-uncommitted", content="A correction is waiting to be committed."),
+                ]},
+                next_node_resolver=fixed_next_node(None), round_snapshot_pending=True,
+            )
+    assert any(
+        event.event_type == EventType.MESSAGE_SNAPSHOT and event.sequence > second.sequence
+        for event in events.iter_events(thread_id)
+    )
+
+    def forbidden_factory(entry):
+        pytest.fail(f"completed fixture attempted to enter {entry}")
+
+    for _ in range(2):
+        events, checkpoints, _, loader = make_runtime(tmp_path)
+        restored = resume_thread(thread_id=thread_id, loader=loader, graph_factory=forbidden_factory)
+        assert checkpoints.load_latest(thread_id=thread_id).event_id == second.event_id
+        assert restored["tier"] == 2
+        assert restored["messages"] == state["messages"]
+        assert restored["facts"] == {fact["id"]: fact}
+
+    snapshots = [event for event in events.iter_events(thread_id) if event.event_type == EventType.ROUND_SNAPSHOT]
+    assert [events.load_content(event)["round"] for event in snapshots] == [1, 2]
+    assert events.load_content(snapshots[1])["checkpoint_event_id"] == second.event_id
+    report = snapshot_review_lines(events, thread_id)
+    assert [line for line in report if line.startswith("事实 ·")] == [
+        "事实 · 当前 1 条 · 从此轮建立比较基线",
+        "事实 · 有效 1 条 · 新增 0 条 · 连续 1 大轮无新增",
+    ]
 
 
 def test_missing_checkpoint_raises(tmp_path):
