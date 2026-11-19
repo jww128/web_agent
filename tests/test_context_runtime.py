@@ -37,15 +37,16 @@ def summary(text="small"):
 
 
 class Summarizer:
-    def __init__(self, error=None):
+    def __init__(self, error=None, *, response=None):
         self.calls = 0
         self.error = error
+        self.response = response
 
     def invoke(self, messages):
         self.calls += 1
         if self.error:
             raise self.error
-        return AIMessage(content=summary())
+        return self.response if self.response is not None else AIMessage(content=summary())
 
 
 class Primary:
@@ -436,26 +437,48 @@ def test_summary_index_with_extra_note_is_not_injected():
     assert messages[3:] == state["messages"][2:]
 
 
-def test_failure_cooldown_counts_new_messages_and_survives_restart(tmp_path):
-    events, persistence, loader = runtime(tmp_path)
-    state, model = initial(), Summarizer(error=RuntimeError("test unavailable"))
-    node = boundary(persistence, model, ContextSettings(100000, 1000, .001))
+@pytest.mark.parametrize(("response", "error", "reason", "calls_per_attempt"), [
+    pytest.param(None, TimeoutError("fixture timeout"), "summary_timeout", 1, id="timeout"),
+    pytest.param(
+        AIMessage(content=summary(), response_metadata={"finish_reason": "length"}),
+        None, "summary_truncated", 2, id="truncated",
+    ),
+    pytest.param(AIMessage(content="not a JSON summary"), None, "invalid_summary", 2, id="invalid"),
+])
+def test_failure_cooldown_counts_new_messages_and_survives_restart(
+    tmp_path, response, error, reason, calls_per_attempt,
+):
+    _, persistence, _ = runtime(tmp_path)
+    state = initial(long=True)
+    original_window = list(state["messages"])
+    model = Summarizer(error=error, response=response)
+    settings = ContextSettings(100000, 1000, .001)
+    node = boundary(persistence, model, settings)
     state = apply(state, node.invoke(state, CONFIG))
-    failed_at = state["context_control"]["failed_at_count"]
-    assert model.calls == 1
-    # 重新打开数据库，恢复点保存等待位置。
+    control = state["context_control"]
+    failed_at = control["failed_at_count"]
+    assert failed_at == len(original_window)
+    assert control["failure_reason"] == reason
+    assert model.calls == calls_per_attempt
+
     _, persistence, loader = runtime(tmp_path)
     state = loader.load_latest(thread_id="t").to_state()
-    node = boundary(persistence, model, ContextSettings(100000, 1000, .001))
-    for i in range(11):
+    assert state["messages"] == original_window
+    assert state["epoch"] == 0 and not state["summary"]
+    assert state["context_control"] == control
+    node = boundary(persistence, model, settings)
+    for i in range(settings.retry_messages - 1):
         state["messages"].append(AIMessage(id=f"added-{i}", content="new"))
         state = apply(state, node.invoke(state, CONFIG))
-    assert model.calls == 1
-    assert state["context_control"]["observed_count"] == failed_at + 11
-    state["messages"].append(AIMessage(id="added-11", content="new"))
+    assert model.calls == calls_per_attempt
+    assert state["context_control"]["observed_count"] == failed_at + settings.retry_messages - 1
+    assert state["context_control"]["failed_at_count"] == failed_at
+    assert state["context_control"]["failure_reason"] == reason
+    state["messages"].append(AIMessage(id="retry-threshold", content="new"))
     state = apply(state, node.invoke(state, CONFIG))
-    assert model.calls == 2
-    assert state["context_control"]["failed_at_count"] == failed_at + 12
+    assert model.calls == calls_per_attempt * 2
+    assert state["context_control"]["failed_at_count"] == failed_at + settings.retry_messages
+    assert state["context_control"]["failure_reason"] == reason
 
 
 def test_repeated_boundary_same_window_is_idempotent(tmp_path):
