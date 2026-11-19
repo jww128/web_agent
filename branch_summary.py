@@ -11,12 +11,16 @@ from openai import APITimeoutError
 
 from web_agent.checkpoint import _source_checkpoint
 from web_agent.event_store import EventRecord, EventStore, EventType
+from web_agent.environment_summary import validate_environment_changes
 
 
 SUMMARY_SECTIONS = (
     "overview", "attempts", "open_questions", "hypotheses", "environment_changes",
 )
-_VALIDATION_REASONS = {"invalid_summary", "summary_truncated", "invalid_reference"}
+_VALIDATION_REASONS = {
+    "invalid_summary", "summary_truncated", "invalid_reference",
+    "invalid_environment_summary", "invalid_environment_order",
+}
 
 
 def _unique_pairs(pairs):
@@ -30,6 +34,7 @@ def _unique_pairs(pairs):
 
 def _validate_summary(
     response: BaseMessage, events: EventStore, thread_id: str, scope: dict[str, Any],
+    environment: dict[str, Any],
 ) -> dict[str, Any]:
     if not isinstance(response, AIMessage):
         raise ValueError("invalid_summary")
@@ -46,10 +51,22 @@ def _validate_summary(
     if not result["overview"]:
         raise ValueError("invalid_summary")
     fact_ids = set(scope["fact_ids"])
+
+    def event_sequence(event_id, baseline=False):
+        event = events.get_event(event_id)
+        lower_bound = 1 if baseline else scope["start_sequence"]
+        if event is None or event.thread_id != thread_id or not lower_bound <= event.sequence <= scope["end_sequence"]:
+            raise ValueError("invalid_reference")
+        events.load_content(event)
+        return event.sequence
+
     for section in SUMMARY_SECTIONS:
         entries = result[section]
         if not isinstance(entries, list):
             raise ValueError("invalid_summary")
+        if section == "environment_changes" and scope.get("summary_schema_version", 1) >= 2:
+            result[section] = validate_environment_changes(entries, environment, event_sequence)
+            continue
         for entry in entries:
             if not isinstance(entry, dict) or set(entry) != {"text", "fact_ids", "event_ids"}:
                 raise ValueError("invalid_summary")
@@ -108,6 +125,16 @@ def prepare_branch_summary(
         "fact_ids": sorted(verified.keys() - superseded),
     }
     prefix = f"branch-summary:{summary_key}"
+    existing_scope = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"{prefix}:scope")
+    if existing_scope is not None:
+        stored_scope = events.load_content(existing_scope)
+        version = stored_scope.get("summary_schema_version", 1)
+        if version not in (1, 2):
+            raise ValueError("unsupported summary schema version")
+        if "summary_schema_version" in stored_scope:
+            scope["summary_schema_version"] = version
+    else:
+        scope["summary_schema_version"] = 2
     scope_event = events.append(
         thread_id=thread_id, event_type=EventType.BRANCH_SUMMARY_SCOPE,
         dedupe_key=f"{prefix}:scope", content=scope,
@@ -133,7 +160,7 @@ def prepare_branch_summary(
                 outcome = {"status": "failed", "reason": "model_failed", "error_type": type(exc).__name__}
             else:
                 try:
-                    summary = _validate_summary(response, events, thread_id, scope)
+                    summary = _validate_summary(response, events, thread_id, scope, state.get("environment", {}))
                 except ValueError as exc:
                     reason = str(exc) if str(exc) in _VALIDATION_REASONS else "invalid_summary"
                     outcome = {"status": "failed", "reason": reason}

@@ -15,7 +15,9 @@ def records(tmp_path):
     evidence = events.append(thread_id="sample", event_type=EventType.STATE_CHANGE, content={"rows": 12})
     checkpoint = CheckpointStore(events).save(
         thread_id="sample", checkpoint_key="source", next_node=None,
-        state={"facts": {
+        state={"environment": {"row_count": {
+            "verified": True, "value": 12, "evidence_refs": [evidence.event_id],
+        }}, "facts": {
             "old-count": {"kind": "verified", "supersedes": []},
             "count": {"kind": "verified", "supersedes": ["old-count"]},
         }},
@@ -26,9 +28,14 @@ def records(tmp_path):
 def result(evidence):
     summary = {section: [] for section in SUMMARY_SECTIONS}
     summary["overview"] = [{"text": "Sample contains 12 rows", "fact_ids": ["count"], "event_ids": [evidence.event_id]}]
+    confirmed = {"known": True, "value": 12, "event_ids": [evidence.event_id]}
     summary["environment_changes"] = [{
-        "text": "Local sample count changed from unknown to 12. Current count is 12.",
-        "fact_ids": ["count"], "event_ids": [evidence.event_id],
+        "object_id": "sample", "field": "row_count", "summary": "Sample count confirmed.",
+        "changes": [{
+            "before": {"known": False, "value": None}, "after": {"known": True, "value": 12},
+            "outcome": "changed", "event_ids": [evidence.event_id],
+        }],
+        "current_state": {**confirmed, "reason": "confirmed"}, "last_verified_state": confirmed,
     }]
     return summary
 
@@ -146,3 +153,51 @@ def test_timeout_then_valid_reply_saves_second_attempt(records):
     assert calls == [1, 2]
     assert events.load_content(saved)["status"] == "ready"
     assert events.load_content(saved)["attempt"] == 2
+
+
+@pytest.mark.parametrize("already_saved", [False, True])
+def test_legacy_summary_scope_preserves_original_format(records, already_saved):
+    events, evidence, checkpoint = records
+    scope = {
+        "schema_version": 1, "branch_id": "branch-1", "checkpoint_event_id": checkpoint.event_id,
+        "start_sequence": 1, "end_sequence": checkpoint.sequence, "fact_ids": ["count"],
+    }
+    scope_event = events.append(
+        thread_id="sample", event_type=EventType.BRANCH_SUMMARY_SCOPE,
+        dedupe_key="branch-summary:summary-1:scope", content=scope,
+    )
+    legacy_summary = result(evidence)
+    legacy_summary["environment_changes"] = [{
+        "text": "Sample count is 12.", "fact_ids": ["count"], "event_ids": [evidence.event_id],
+    }]
+    if already_saved:
+        events.append(
+            thread_id="sample", event_type=EventType.BRANCH_SUMMARY_FINISHED,
+            dedupe_key="branch-summary:summary-1:attempt:1:finished",
+            content={"scope_id": scope_event.event_id, "attempt": 1, "status": "ready", "summary": legacy_summary},
+        )
+
+    def evaluate(descriptor):
+        assert not already_saved
+        assert "summary_schema_version" not in descriptor
+        return AIMessage(content=json.dumps(legacy_summary))
+
+    saved = prepare(events, checkpoint, evaluate)
+    assert events.load_content(saved)["summary"] == legacy_summary
+
+
+def test_environment_conflict_is_archived_without_overwriting_checkpoint(records):
+    events, evidence, checkpoint = records
+    original = events.load_content(checkpoint)
+    summary = result(evidence)
+    item = summary["environment_changes"][0]
+    item["changes"][0]["after"]["value"] = 13
+    item["current_state"]["value"] = 13
+    item["last_verified_state"]["value"] = 13
+    saved = prepare(events, checkpoint, lambda scope: AIMessage(content=json.dumps(summary)))
+    assert events.load_content(saved)["status"] == "ready"
+    normalized = events.load_content(saved)["summary"]["environment_changes"][0]
+    assert normalized["current_state"]["reason"] == "conflicting_evidence"
+    assert normalized["last_verified_state"]["value"] == 12
+    assert normalized["changes"][0]["after"]["value"] == 13
+    assert events.load_content(checkpoint) == original
