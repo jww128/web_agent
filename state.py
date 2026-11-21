@@ -321,6 +321,7 @@ class State(TypedDict, total=False):
 
     # 连续没有产生有效新 Fact 的次数。
     stall_count: int
+    branch_control: dict
 
     # -------------------- 当前旧版兼容字段 --------------------
 
@@ -375,6 +376,7 @@ def make_initial_state(
         "graph_revision": 0,
         "last_reason_revision": -1,
         "stall_count": 0,
+        "branch_control": {},
 
         # 旧版兼容字段
         "tier": 0,

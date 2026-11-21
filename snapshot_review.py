@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 
 from web_agent.event_store import EventRecord, EventStore, EventType
 from web_agent.state import Fact
+from web_agent.progress_snapshot import latest_recoverable_snapshot, snapshot_evidence_available
 
 
 SNAPSHOT_REVIEW_EXTRA = {
@@ -68,10 +69,13 @@ def record_snapshot_review(
 
     source = events.load_content(snapshot)
     fact_ids = source["fact_ids"]
-    previous = events.get_latest_event(snapshot.thread_id, event_type=EventType.ROUND_SNAPSHOT_REVIEW)
-    baseline = events.load_content(previous)["considered_fact_ids"] if previous else []
-    if not fact_ids or fact_ids == baseline:
+    previous_snapshots = [event for event in events.iter_events(snapshot.thread_id, end_sequence=snapshot.sequence - 1)
+                          if event.event_type == EventType.ROUND_SNAPSHOT]
+    observed = events.load_content(previous_snapshots[-1])["fact_ids"] if previous_snapshots else []
+    if fact_ids == observed:
         return
+    anchor = latest_recoverable_snapshot(events, snapshot.thread_id, before_sequence=snapshot.sequence)
+    baseline = events.load_content(anchor)["fact_ids"] if anchor else []
 
     observations = {
         fact_id: {
@@ -103,6 +107,7 @@ def record_snapshot_review(
             record.update(
                 status="reviewed", progress=review["progress"], reason=review["reason"].strip(),
                 evidence=[observations[fact_id] for fact_id in review["fact_ids"]],
+                eligible=review["progress"] and snapshot_evidence_available(events, snapshot),
             )
     events.append(
         thread_id=snapshot.thread_id, event_type=EventType.ROUND_SNAPSHOT_REVIEW,

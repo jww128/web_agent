@@ -1,4 +1,5 @@
 import json
+import os
 from collections.abc import Mapping
 from types import SimpleNamespace
 
@@ -26,6 +27,9 @@ from web_agent.snapshot_review import (
 from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
 from web_agent.tools.result import compact_invocation_error
 from web_agent._context_compression import SUMMARY_EXTRA
+from web_agent.rollback_runtime import (
+    fact_field_registry, prepare_rollback, replacement_update, settle_round, summary_input, summary_instruction,
+)
 
 RECON_TIER=5
 EXPLOIT_TIER=3
@@ -293,10 +297,14 @@ def build_graph(
         settings: ContextSettings | None = None,
         services=None,
         registered_fact_fields: Mapping[str, tuple[str, ...]] | None = None,
+        max_rollbacks: int | None = None,
 ):
     settings = settings or ContextSettings.from_environment()
     services = services or _load_services(settings)
-    fact_fields = {name: fields for name, fields in (registered_fact_fields or {}).items() if fields}
+    registry = fact_field_registry(os.environ.get("WEB_AGENT_FACT_FIELDS", "")) if registered_fact_fields is None else registered_fact_fields
+    fact_fields = {name: fields for name, fields in registry.items() if fields}
+    if max_rollbacks is not None and (type(max_rollbacks) is not int or max_rollbacks < 0):
+        raise ValueError("max_rollbacks must be a non-negative integer")
     builder=StateGraph(State)
     events = persistence.checkpoint_store.event_store
     observer = ModelCallRecorder(events)
@@ -391,7 +399,7 @@ def build_graph(
     def analysis_next(state):
         progress = state.get("round_progress", {})
         if progress.get("review_entries"):
-            return "retry"
+            return "rollback_prepare" if state.get("branch_control", {}).get("preparation") else "retry"
         last = state["messages"][-1]
         if getattr(last, "tool_calls", None):
             return "analyze_tool"
@@ -550,10 +558,80 @@ def build_graph(
 
         if loop_router(state) != END:
             record_snapshot_review(events, snapshot, checkpoint.state.get("facts", {}), evaluate)
+        update = settle_round(events, state, checkpoint, snapshot,
+                              can_continue=loop_router(state) != END, max_rollbacks=max_rollbacks)
         return persistence.commit(
-            thread_id=thread_id, node_name="snapshot", state_before=state, update={},
+            thread_id=thread_id, node_name="snapshot", state_before=state, update=update,
             next_node_resolver=snapshot_checkpoint_next,
         )
+
+    def rollback_prepare(state: State, config: RunnableConfig):
+        from langchain_core.messages import convert_to_openai_messages
+        from langchain_core.utils.function_calling import convert_to_openai_tool
+        thread_id = config["configurable"]["thread_id"]
+
+        def invoke_secondary(messages, stage):
+            measured = count_for_window(messages, extra=SUMMARY_EXTRA)
+            if measured.guard_tokens > settings.summary_input_limit:
+                raise ContextBudgetExceeded("分支整理输入超出预算")
+            model = services.summarizer
+            if callable(getattr(model, "bind", None)):
+                model = model.bind(max_tokens=settings.summary_output_limit, extra_body=SUMMARY_EXTRA)
+            return observer.invoke(
+                call=lambda: model.invoke(messages), messages=messages, thread_id=thread_id,
+                role="secondary", stage=stage, epoch=state.get("epoch", 0),
+                max_output=settings.summary_output_limit, extra=SUMMARY_EXTRA,
+                estimated_input=measured.tokens, input_count_method=measured.method,
+            )
+
+        def evaluate(descriptor):
+            supplied = getattr(services, "branch_summary_evaluator", None)
+            if supplied is not None:
+                return supplied(descriptor)
+            payload = summary_input(events, thread_id, descriptor)
+            return invoke_secondary([SystemMessage(content=summary_instruction()),
+                                     HumanMessage(content=json.dumps(payload, ensure_ascii=False))], "branch_summary")
+
+        def compress(handoff, mode):
+            supplied = getattr(services, "handoff_compressor", None)
+            if supplied is not None:
+                return supplied(handoff, mode)
+            instruction = (
+                "Shorten each handoff text while retaining all fact_ids and event_ids in its section. "
+                "Return the same JSON sections overview, attempts and open_questions. "
+                "Preserve every nonempty section. Compression mode: " + mode
+            )
+            return invoke_secondary([SystemMessage(content=instruction),
+                                     HumanMessage(content=json.dumps(handoff, ensure_ascii=False))], "handoff_" + mode)
+
+        def request_builder(messages):
+            prepared = {**state, "messages": messages, "summary": "", "summary_ref": None, "round_progress": {}}
+            outgoing = request_for("analyze")(prepared)
+            schemas = [convert_to_openai_tool(tool) for tool in analyze_tools]
+            serialize = getattr(services.model, "_get_request_payload", None)
+            if callable(serialize):
+                return serialize(outgoing, tools=schemas, max_tokens=settings.output_reserve,
+                                 extra_body=stage_options["analyze"])
+            return {"messages": convert_to_openai_messages(outgoing), "tools": schemas,
+                    "max_tokens": settings.output_reserve, "extra_body": stage_options["analyze"]}
+
+        prepared = prepare_rollback(events, state, thread_id=thread_id, input_budget=settings.input_budget,
+                                    evaluate=evaluate, request_builder=request_builder, compress=compress)
+        if prepared.ok:
+            update = replacement_update(state, prepared)
+            update["round_records"] = [*state.get("round_records", []), round_record(state, tier=state["tier"], outcome="completed")]
+            source = events.get_event(state["branch_control"]["preparation"]["checkpoint_event_id"])
+            update["branch_control"]["start_sequence"] = source.sequence + 1
+            next_node = "context_analyze"
+        else:
+            control = {**state["branch_control"], "preparation": None, "last_outcome": prepared.reason}
+            update = {"branch_control": control}
+            next_node = "retry"
+        committed = persistence.commit(thread_id=thread_id, node_name="rollback_prepare", state_before=state,
+                                       update=update, next_node_resolver=fixed_next_node(next_node))
+        message = "回退提交 · 已切换分支。" if prepared.ok else f"回退取消 · {prepared.reason}，继续当前分支。"
+        print(message, flush=True)
+        return committed
 
     builder.add_node("context_recon", boundaries["recon"].invoke)
     builder.add_node("context_analyze", context_analyze)
@@ -570,6 +648,7 @@ def build_graph(
     ))
     builder.add_node("verify", record_verify)
     builder.add_node("snapshot", snapshot_node)
+    builder.add_node("rollback_prepare", rollback_prepare)
     builder.add_node(
         "retry",
         wrap_function_node(
@@ -591,7 +670,10 @@ def build_graph(
         {"context_recon":"context_recon","context_analyze":"context_analyze"},
     )
     builder.add_conditional_edges("analyze", analysis_next,
-        {node: node for node in ("analyze_tool", "context_analyze", "context_exploit", "retry")})
+        {node: node for node in ("analyze_tool", "context_analyze", "context_exploit", "retry", "rollback_prepare")})
+    builder.add_conditional_edges("rollback_prepare", lambda state: (
+        "context_analyze" if state.get("branch_control", {}).get("last_outcome") == "switched" else "retry"
+    ), {"context_analyze": "context_analyze", "retry": "retry"})
     builder.add_edge("analyze_tool", "context_analyze")
     builder.add_edge("exploit", "exploit_tool")
     builder.add_conditional_edges(

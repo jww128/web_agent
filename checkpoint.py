@@ -31,6 +31,7 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
     "graph_revision",
     "last_reason_revision",
     "stall_count",
+    "branch_control",
 
     "tier",
     "recon_iteration",

@@ -73,6 +73,8 @@ def prepare_candidate_request(
     input_budget: int,
     request_builder: Callable[[list[BaseMessage]], dict[str, Any]],
     compress_handoff: Callable[[dict[str, Any], str], BaseMessage] | None = None,
+    summary_history_ref: dict[str, str] | None = None,
+    closed_branches: list[dict] | None = None,
 ) -> CandidateRequestResult:
     """Return a ready request or a failure, preserving the active Checkpoint.
 
@@ -82,7 +84,8 @@ def prepare_candidate_request(
     if type(input_budget) is not int or input_budget <= 0:
         raise ValueError("input_budget must be a positive integer")
     sources = dict(thread_id=thread_id, snapshot_event_id=snapshot_event_id,
-                   checkpoint_event_id=checkpoint_event_id, summary_event_id=summary_event_id)
+                   checkpoint_event_id=checkpoint_event_id, summary_event_id=summary_event_id,
+                   summary_history_ref=summary_history_ref, closed_branches=closed_branches)
     try:
         messages = build_candidate_context(events, **sources)
         body = json.loads(messages[2].content)

@@ -12,6 +12,8 @@ from openai import APITimeoutError
 from web_agent.checkpoint import _source_checkpoint
 from web_agent.event_store import EventRecord, EventStore, EventType
 from web_agent.environment_summary import validate_environment_changes
+from web_agent._history_archive import _HistoryArchiveStore
+from langchain_core.messages import HumanMessage, SystemMessage
 
 
 SUMMARY_SECTIONS = (
@@ -21,6 +23,23 @@ _VALIDATION_REASONS = {
     "invalid_summary", "summary_truncated", "invalid_reference",
     "invalid_environment_summary", "invalid_environment_order",
 }
+
+
+def archive_branch_summary(events: EventStore, thread_id: str, summary_event_id: str) -> dict[str, str]:
+    event = events.get_event(summary_event_id)
+    if event is None or event.thread_id != thread_id or event.event_type != EventType.BRANCH_SUMMARY_FINISHED:
+        raise ValueError("invalid summary event")
+    saved = events.load_content(event)
+    if saved["status"] != "ready":
+        raise ValueError("summary is not ready")
+    message_id = f"branch-summary:{summary_event_id}"
+    archive = _HistoryArchiveStore(events).archive(
+        thread_id=thread_id, archive_key=message_id, keep_recent=0,
+        messages=[SystemMessage(id=message_id + ":system", content="Saved structured records."),
+                  HumanMessage(id=message_id + ":task", content="Branch summary archive."),
+                  AIMessage(id=message_id, content=json.dumps(saved["summary"], ensure_ascii=False))],
+    )
+    return {"archive_event_id": archive.event_id, "message_id": message_id}
 
 
 def _unique_pairs(pairs):

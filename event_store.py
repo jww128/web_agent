@@ -19,6 +19,8 @@ class EventType(StrEnum):
     BRANCH_SUMMARY_SCOPE = "branch_summary_scope"
     BRANCH_SUMMARY_STARTED = "branch_summary_started"
     BRANCH_SUMMARY_FINISHED = "branch_summary_finished"
+    ROLLBACK_PREPARED = "rollback_prepared"
+    ROLLBACK_COMPRESSION = "rollback_compression"
     ROUND_SNAPSHOT = "round_snapshot"
     ROUND_SNAPSHOT_REVIEW = "round_snapshot_review"
     ROUND_SNAPSHOT_REVIEW_GRADE = "round_snapshot_review_grade"

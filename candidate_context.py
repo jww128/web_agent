@@ -11,6 +11,7 @@ from web_agent.context import _plan_message_partition
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_store import EventRecord, EventStore, EventType
 from web_agent.state import merge_immutable_records
+from web_agent._history_archive import _HistoryArchiveStore, _reference
 
 
 def _record(events: EventStore, thread_id: str, event_id: str, kind: EventType) -> EventRecord:
@@ -46,6 +47,8 @@ def build_candidate_context(
     snapshot_event_id: str,
     checkpoint_event_id: str,
     summary_event_id: str,
+    summary_history_ref: dict[str, str] | None = None,
+    closed_branches: list[dict] | None = None,
 ) -> list[BaseMessage]:
     """Return an isolated candidate without writing events or changing active state."""
     checkpoint = _source_checkpoint(events, thread_id, checkpoint_event_id)
@@ -115,6 +118,32 @@ def build_candidate_context(
         "handoff": {key: summary[key] for key in ("overview", "attempts", "open_questions")},
         "summary_ref": {"event_id": summary_event.event_id},
     }
+    if summary_history_ref is not None:
+        archived = _HistoryArchiveStore(events).read_available(
+            thread_id=thread_id, reference=_reference(summary_history_ref),
+        )
+        if archived.message is None or json.loads(archived.message.content) != saved_summary["summary"]:
+            raise ValueError("summary archive does not match its source")
+        body["summary_ref"] = dict(summary_history_ref)
+    if closed_branches:
+        seen_branches = set()
+        for branch in closed_branches:
+            if (
+                not isinstance(branch, dict)
+                or set(branch) != {"branch_id", "continue_allowed", "direction", "summary_ref"}
+                or not isinstance(branch["branch_id"], str) or not branch["branch_id"]
+                or branch["branch_id"] in seen_branches or branch["continue_allowed"] is not False
+                or not isinstance(branch["direction"], list) or not branch["direction"]
+                or any(not isinstance(text, str) or not text.strip() for text in branch["direction"])
+            ):
+                raise ValueError("invalid closed branch record")
+            seen_branches.add(branch["branch_id"])
+            recorded = _HistoryArchiveStore(events).read_available(
+                thread_id=thread_id, reference=_reference(branch["summary_ref"]),
+            )
+            if recorded.message is None:
+                raise ValueError("closed branch summary is unavailable")
+        body["closed_branches"] = closed_branches
     serialized = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     snapshots = ContextSnapshotStore(events.blob_store)
     prefix = snapshots.load(content_ref=source["context_ref"])[:2]
