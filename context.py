@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -193,6 +194,24 @@ def build_context(state)->list:
                 reference.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":"),
             )))
     ctx.extend(msgs[2:])
+    closed = (state.get("branch_control") or {}).get("closed_branches", [])
+    if closed:
+        carried = False
+        for message in msgs[2:]:
+            if not (isinstance(message, HumanMessage) and (message.id or "").startswith("candidate-handoff:")):
+                continue
+            try:
+                body = json.loads(message.content)
+            except (TypeError, ValueError):
+                continue
+            existing = body.get("closed_branches", []) if isinstance(body, dict) else []
+            if isinstance(existing, list) and all(item in existing for item in closed):
+                carried = True
+                break
+        if not carried:
+            content = json.dumps({"closed_branches": closed}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            identity = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            ctx.append(HumanMessage(id=f"closed-branches:{identity}", content=content))
     return ctx
 
 

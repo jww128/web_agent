@@ -13,6 +13,7 @@ from web_agent.branch_summary import _unique_pairs, _validate_summary
 from web_agent.candidate_context import build_candidate_context
 from web_agent.event_store import EventStore
 from web_agent.request_preflight import RequestPreflightResult, preflight_request
+from web_agent.rollback_console import emit_progress
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +76,7 @@ def prepare_candidate_request(
     compress_handoff: Callable[[dict[str, Any], str], BaseMessage] | None = None,
     summary_history_ref: dict[str, str] | None = None,
     closed_branches: list[dict] | None = None,
+    on_progress: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> CandidateRequestResult:
     """Return a ready request or a failure, preserving the active Checkpoint.
 
@@ -100,12 +102,14 @@ def prepare_candidate_request(
             if compress_handoff is None:
                 return CandidateRequestResult("input_budget_exceeded", preflight=check, compression_passes=passes)
             passes += 1
+            emit_progress(on_progress, "compression_started", mode=mode)
             try:
                 response = compress_handoff(deepcopy(body["handoff"]), mode)
             except Exception:
                 return CandidateRequestResult("handoff_compression_failed", compression_passes=passes)
             try:
                 body["handoff"] = _compress_handoff(response, body["handoff"], events, thread_id, scope)
+                emit_progress(on_progress, "compression_finished", mode=mode)
                 content = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
                 identity = hashlib.sha256(content.encode("utf-8")).hexdigest()
                 messages[2] = messages[2].model_copy(update={"id": f"candidate-handoff:{identity}", "content": content})
@@ -134,6 +138,7 @@ def prepare_candidate_request(
                 request, input_budget=input_budget, required_references=[summary_event_id],
                 events=events, thread_id=thread_id,
             )
+        emit_progress(on_progress, "preflight", check=check, budget=input_budget)
         if check.ok:
             try:
                 build_candidate_context(events, **sources)

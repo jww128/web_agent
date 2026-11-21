@@ -11,6 +11,7 @@ from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_store import BlobStore, EventStore, EventType
 from web_agent.request_preflight import preflight_request
+from web_agent.rollback_console import show_rollback_progress
 
 
 @pytest.fixture
@@ -108,7 +109,7 @@ def test_prepare_complete_request_checks_extra_fields_and_preserves_state(candid
 
 @pytest.mark.parametrize("candidate", [400], indirect=True)
 @pytest.mark.parametrize("emergency", [False, True])
-def test_only_handoff_compression_can_make_request_fit(candidate, emergency):
+def test_only_handoff_compression_can_make_request_fit(candidate, emergency, capsys):
     events, options, _, _ = candidate
     original = build_candidate_context(events, **options)
     body = json.loads(original[2].content)
@@ -129,6 +130,7 @@ def test_only_handoff_compression_can_make_request_fit(candidate, emergency):
     before = list(events.iter_events("sample"))
     ready = prepare_candidate_request(
         events, **options, input_budget=budget, request_builder=serialize_request, compress_handoff=compress,
+        on_progress=show_rollback_progress,
     )
     assert ready.ok
     assert modes == (["normal", "emergency"] if emergency else ["normal"])
@@ -138,6 +140,12 @@ def test_only_handoff_compression_can_make_request_fit(candidate, emergency):
     assert ready.messages[:2] == tuple(original[:2])
     assert ready.preflight.estimated_input <= budget
     assert list(events.iter_events("sample")) == before
+    output = capsys.readouterr().out
+    assert "候选预检 · 输入估算" in output
+    assert "输入超出预算（input_budget_exceeded）" in output
+    assert "交接压缩 · 普通 · 处理中" in output
+    assert ("交接压缩 · 紧急 · 处理中" in output) is emergency
+    assert "token · 通过" in output
 
 
 @pytest.mark.parametrize("candidate", [400], indirect=True)

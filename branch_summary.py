@@ -12,6 +12,7 @@ from openai import APITimeoutError
 from web_agent.checkpoint import _source_checkpoint
 from web_agent.event_store import EventRecord, EventStore, EventType
 from web_agent.environment_summary import validate_environment_changes
+from web_agent.rollback_console import emit_progress
 from web_agent._history_archive import _HistoryArchiveStore
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -123,6 +124,7 @@ def prepare_branch_summary(
     checkpoint_event_id: str,
     start_sequence: int,
     evaluate: Callable[[dict[str, Any]], BaseMessage],
+    on_progress: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> EventRecord:
     """Run at most two reserved attempts per key in a serial thread.
 
@@ -162,8 +164,11 @@ def prepare_branch_summary(
         attempt_key = f"{prefix}:attempt:{attempt}"
         finished = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"{attempt_key}:finished")
         if finished is not None:
-            if events.load_content(finished)["status"] == "ready":
+            stored = events.load_content(finished)
+            if stored["status"] == "ready":
+                emit_progress(on_progress, "summary_reused", attempt=attempt)
                 return finished
+            emit_progress(on_progress, "summary_failed", attempt=attempt, reason=stored["reason"], reused=True)
             continue
         started = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"{attempt_key}:started")
         if started is None:
@@ -171,6 +176,7 @@ def prepare_branch_summary(
                 thread_id=thread_id, event_type=EventType.BRANCH_SUMMARY_STARTED,
                 dedupe_key=f"{attempt_key}:started", content={"scope_id": scope_event.event_id, "attempt": attempt},
             )
+            emit_progress(on_progress, "summary_started", attempt=attempt)
             try:
                 response = evaluate({**deepcopy(scope), "attempt": attempt})
             except (TimeoutError, TimeoutException, APITimeoutError):
@@ -195,5 +201,8 @@ def prepare_branch_summary(
             content={"schema_version": 1, "scope_id": scope_event.event_id, "attempt": attempt, **outcome},
         )
         if outcome["status"] == "ready":
+            emit_progress(on_progress, "summary_finished", attempt=attempt,
+                          environment_count=len(outcome["summary"]["environment_changes"]))
             return finished
+        emit_progress(on_progress, "summary_failed", attempt=attempt, reason=outcome["reason"])
     return events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"{prefix}:attempt:2:finished")

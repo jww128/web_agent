@@ -11,7 +11,8 @@ from langgraph.prebuilt import ToolNode
 from web_agent.state import RoundRecord, State
 from web_agent.structured_facts import collect_committed_facts
 from web_agent.tools.compress import FLAG_RE
-from web_agent.debug_utils import show_model_reply, show_tool_results
+from web_agent.debug_utils import show_model_reply, show_model_usage, show_tool_results
+from web_agent.rollback_console import show_rollback_progress
 from web_agent.context import active_tool_call, build_context, primary_request
 from web_agent.event_store import EventType
 from web_agent.message_privacy import without_reasoning, without_unparsed_tool_calls
@@ -538,8 +539,14 @@ def build_graph(
         )
         if snapshot is None:
             raise ValueError("round checkpoint has no pending snapshot")
+        snapshot_payload = events.load_content(snapshot)
+        show_rollback_progress("snapshot_saved", {
+            "round": snapshot_payload["round"], "snapshot_id": snapshot.event_id,
+            "facts": len(snapshot_payload["fact_ids"]),
+        })
 
         def evaluate(request):
+            show_rollback_progress("snapshot_review_started", {})
             model = services.model.bind(max_tokens=settings.output_reserve, extra_body=SNAPSHOT_REVIEW_EXTRA)
             messages = [
                 SystemMessage(content=SNAPSHOT_REVIEW_INSTRUCTION),
@@ -548,16 +555,24 @@ def build_graph(
             measured = count_for_window(messages, extra=SNAPSHOT_REVIEW_EXTRA, counter=model_input_counter(model))
             if measured.guard_tokens > settings.input_budget:
                 raise ContextBudgetExceeded("快照评估输入超出预算")
-            return observer.invoke(
+            response = observer.invoke(
                 call=lambda: model.invoke(messages, config=config),
                 messages=messages, thread_id=thread_id, role="primary", stage="snapshot_review",
                 epoch=state.get("epoch", 0), model_name=getattr(services.model, "model_name", None),
                 max_output=settings.output_reserve, extra=SNAPSHOT_REVIEW_EXTRA, prefix_length=1,
                 estimated_input=measured.tokens, input_count_method=measured.method,
             )
+            show_model_usage(response)
+            return response
 
         if loop_router(state) != END:
             record_snapshot_review(events, snapshot, checkpoint.state.get("facts", {}), evaluate)
+        reviewed = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"snapshot-review:{snapshot.event_id}")
+        if reviewed is not None:
+            show_rollback_progress("snapshot_review", {"record": events.load_content(reviewed)})
+        else:
+            reason = "终止轮" if loop_router(state) == END else "有效事实集合未变化"
+            show_rollback_progress("snapshot_review_skipped", {"reason": reason})
         update = settle_round(events, state, checkpoint, snapshot,
                               can_continue=loop_router(state) != END, max_rollbacks=max_rollbacks)
         return persistence.commit(
@@ -577,12 +592,14 @@ def build_graph(
             model = services.summarizer
             if callable(getattr(model, "bind", None)):
                 model = model.bind(max_tokens=settings.summary_output_limit, extra_body=SUMMARY_EXTRA)
-            return observer.invoke(
+            response = observer.invoke(
                 call=lambda: model.invoke(messages), messages=messages, thread_id=thread_id,
                 role="secondary", stage=stage, epoch=state.get("epoch", 0),
                 max_output=settings.summary_output_limit, extra=SUMMARY_EXTRA,
                 estimated_input=measured.tokens, input_count_method=measured.method,
             )
+            show_model_usage(response)
+            return response
 
         def evaluate(descriptor):
             supplied = getattr(services, "branch_summary_evaluator", None)
@@ -627,10 +644,22 @@ def build_graph(
             control = {**state["branch_control"], "preparation": None, "last_outcome": prepared.reason}
             update = {"branch_control": control}
             next_node = "retry"
-        committed = persistence.commit(thread_id=thread_id, node_name="rollback_prepare", state_before=state,
-                                       update=update, next_node_resolver=fixed_next_node(next_node))
-        message = "回退提交 · 已切换分支。" if prepared.ok else f"回退取消 · {prepared.reason}，继续当前分支。"
-        print(message, flush=True)
+        if prepared.ok:
+            show_rollback_progress("commit_started", {})
+        try:
+            committed = persistence.commit(thread_id=thread_id, node_name="rollback_prepare", state_before=state,
+                                           update=update, next_node_resolver=fixed_next_node(next_node))
+        except Exception as exc:
+            show_rollback_progress("commit_failed", {"error_type": type(exc).__name__})
+            raise
+        if prepared.ok:
+            show_rollback_progress("committed", {
+                "old_branch": state["branch_control"]["branch_id"],
+                "new_branch": update["branch_control"]["branch_id"],
+                "count": update["branch_control"]["rollback_count"],
+            })
+        else:
+            show_rollback_progress("cancelled", {"reason": prepared.reason})
         return committed
 
     builder.add_node("context_recon", boundaries["recon"].invoke)

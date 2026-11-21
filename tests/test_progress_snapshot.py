@@ -9,6 +9,7 @@ from web_agent.event_store import BlobStore, EventStore, EventType
 from web_agent.progress_snapshot import latest_recoverable_snapshot
 from web_agent.rollback_runtime import _cached_compressor, fact_field_registry, settle_round
 from web_agent.snapshot_review import record_snapshot_review, set_snapshot_review_grade
+from web_agent.rollback_console import show_rollback_progress
 
 
 def test_review_baseline_uses_eligible_snapshot_and_records_empty_fact_change(tmp_path):
@@ -64,7 +65,7 @@ def test_fact_registry_validates_configured_field_contract():
     assert fact_field_registry("") == {}
 
 
-def test_compression_cache_reopens_and_does_not_replay_unknown_call(tmp_path):
+def test_compression_cache_reopens_and_does_not_replay_unknown_call(tmp_path, capsys):
     events = EventStore(tmp_path / "events.sqlite3", BlobStore(tmp_path / "blobs"))
     calls = []
 
@@ -76,7 +77,7 @@ def test_compression_cache_reopens_and_does_not_replay_unknown_call(tmp_path):
 
     first = _cached_compressor(events, "sample", "fixture", evaluate)({}, "normal")
     reopened = EventStore(tmp_path / "events.sqlite3", BlobStore(tmp_path / "blobs"))
-    cached = _cached_compressor(reopened, "sample", "fixture", evaluate)
+    cached = _cached_compressor(reopened, "sample", "fixture", evaluate, show_rollback_progress)
     assert cached({}, "normal").content == first.content
     assert calls == ["normal"]
     with pytest.raises(KeyboardInterrupt):
@@ -85,6 +86,9 @@ def test_compression_cache_reopens_and_does_not_replay_unknown_call(tmp_path):
         cached({}, "emergency")
     assert calls == ["normal", "emergency"]
     assert "synthetic-private-field" not in "".join(json.dumps(reopened.load_content(event)) for event in reopened.iter_events("sample"))
+    output = capsys.readouterr().out
+    assert "交接压缩 · 普通 · 复用已保存结果" in output
+    assert "交接压缩 · 紧急 · 上次调用结果未知" in output
 
 
 def test_compression_cache_rejects_block_payload_before_archiving(tmp_path):

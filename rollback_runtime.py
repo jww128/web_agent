@@ -14,6 +14,7 @@ from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_store import EventType
 from web_agent.progress_snapshot import latest_recoverable_snapshot, snapshot_is_recoverable
 from web_agent.request_preflight import preflight_request
+from web_agent.rollback_console import emit_progress, show_rollback_progress
 
 
 def fact_field_registry(value):
@@ -27,7 +28,8 @@ def fact_field_registry(value):
     return {name: tuple(fields) for name, fields in registry.items()}
 
 
-def settle_round(events, state, checkpoint, snapshot, *, can_continue, max_rollbacks=None):
+def settle_round(events, state, checkpoint, snapshot, *, can_continue, max_rollbacks=None,
+                 on_progress=show_rollback_progress):
     control = deepcopy(state.get("branch_control") or {})
     control.setdefault("branch_id", "root")
     control.setdefault("start_sequence", 1)
@@ -41,18 +43,25 @@ def settle_round(events, state, checkpoint, snapshot, *, can_continue, max_rollb
     count = 0
     if scanned and consecutive and not set(fact_ids) - set(control.get("fact_ids", [])):
         count = state.get("stall_count", 0) + 1
+    added = len(set(fact_ids) - set(control.get("fact_ids", []))) if scanned and consecutive else 0
+    emit_progress(on_progress, "stall", status=source.get("fact_scan_status"), added=added,
+                  count=count, baseline=scanned and not consecutive)
     control.update(last_round=round_number, fact_ids=fact_ids, scanned=scanned, preparation=None)
     if count >= 3 and can_continue and (max_rollbacks is None or control["rollback_count"] < max_rollbacks):
+        emit_progress(on_progress, "trigger", branch_id=control["branch_id"], count=count)
         anchor = latest_recoverable_snapshot(events, snapshot.thread_id, before_sequence=snapshot.sequence)
         if anchor is None:
             control["last_outcome"] = "no_usable_snapshot"
-            print("回退准备 · 暂无可用快照，继续当前分支。", flush=True)
+            emit_progress(on_progress, "no_anchor")
         else:
+            emit_progress(on_progress, "anchor", snapshot_id=anchor.event_id, round=events.load_content(anchor)["round"])
             control["preparation"] = {
                 "key": f"rollback:{checkpoint.event_id}", "snapshot_event_id": anchor.event_id,
                 "checkpoint_event_id": checkpoint.event_id,
                 "branch_id": control["branch_id"], "start_sequence": control["start_sequence"],
             }
+    elif count >= 3 and can_continue and max_rollbacks is not None:
+        emit_progress(on_progress, "limit", count=control["rollback_count"], limit=max_rollbacks)
     return {"branch_control": control, "stall_count": count}
 
 
@@ -84,7 +93,7 @@ def summary_instruction():
     )
 
 
-def _cached_compressor(events, thread_id, key, evaluate):
+def _cached_compressor(events, thread_id, key, evaluate, on_progress=None):
     def invoke(handoff, mode):
         cache_key = f"{key}:compression:{mode}"
         saved = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=cache_key + ":finished")
@@ -92,9 +101,11 @@ def _cached_compressor(events, thread_id, key, evaluate):
             result = events.load_content(saved)
             if result["status"] != "ready":
                 raise RuntimeError("saved compression failed")
+            emit_progress(on_progress, "compression_reused", mode=mode)
             return AIMessage(content=result["content"], response_metadata=result["metadata"])
         started = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=cache_key + ":started")
         if started is not None:
+            emit_progress(on_progress, "compression_unknown", mode=mode)
             raise RuntimeError("compression outcome is unknown")
         events.append(thread_id=thread_id, event_type=EventType.ROLLBACK_COMPRESSION,
                       dedupe_key=cache_key + ":started", content={"mode": mode, "status": "started"})
@@ -115,14 +126,18 @@ def _cached_compressor(events, thread_id, key, evaluate):
     return invoke
 
 
-def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, request_builder, compress):
+def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, request_builder, compress,
+                     on_progress=show_rollback_progress):
     pending = state["branch_control"]["preparation"]
+    emit_progress(on_progress, "prepare_started", branch_id=pending["branch_id"], checkpoint_id=pending["checkpoint_event_id"])
     key = pending["key"] + f":budget-{input_budget}"
     saved = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=key)
     if saved is not None:
         result = events.load_content(saved)
         if result["status"] != "ready":
+            emit_progress(on_progress, "candidate_failed", reason=result["reason"])
             return SimpleNamespace(ok=False, reason=result["reason"], messages=())
+        emit_progress(on_progress, "candidate_reused")
         messages = ContextSnapshotStore(events.blob_store).load(content_ref=result["context_ref"])
         body = json.loads(messages[2].content)
         anchor = events.get_event(pending["snapshot_event_id"])
@@ -139,6 +154,7 @@ def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, reques
         check = preflight_request(request_builder(messages), input_budget=input_budget,
                                   required_references=_required_references(body), events=events,
                                   thread_id=thread_id, checkpoint_event_id=pending["checkpoint_event_id"])
+        emit_progress(on_progress, "preflight", check=check, budget=input_budget)
         return SimpleNamespace(ok=check.ok, reason=check.reason, messages=messages)
     anchor = events.get_event(pending["snapshot_event_id"])
     if anchor is None or not snapshot_is_recoverable(events, anchor):
@@ -147,6 +163,7 @@ def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, reques
         summary = prepare_branch_summary(
             events, thread_id=thread_id, summary_key=pending["key"], branch_id=pending["branch_id"],
             checkpoint_event_id=pending["checkpoint_event_id"], start_sequence=pending["start_sequence"], evaluate=evaluate,
+            on_progress=on_progress,
         )
         summary_result = events.load_content(summary)
         if summary_result["status"] != "ready":
@@ -158,12 +175,14 @@ def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, reques
                 "direction": [entry["text"] for entry in summary_result["summary"]["overview"]],
                 "summary_ref": history_ref,
             }]
+            emit_progress(on_progress, "candidate_started")
             candidate = prepare_candidate_request(
                 events, thread_id=thread_id, snapshot_event_id=pending["snapshot_event_id"],
                 checkpoint_event_id=pending["checkpoint_event_id"], summary_event_id=summary.event_id,
                 input_budget=input_budget, request_builder=request_builder, summary_history_ref=history_ref,
                 closed_branches=closed_branches,
-                compress_handoff=_cached_compressor(events, thread_id, key, compress),
+                compress_handoff=_cached_compressor(events, thread_id, key, compress, on_progress),
+                on_progress=on_progress,
             )
             if candidate.ok:
                 context_ref = ContextSnapshotStore(events.blob_store).save(messages=candidate.messages)
@@ -172,7 +191,9 @@ def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, reques
                 result = {"status": "failed", "reason": candidate.reason}
     events.append(thread_id=thread_id, event_type=EventType.ROLLBACK_PREPARED, dedupe_key=key, content=result)
     if result["status"] != "ready":
+        emit_progress(on_progress, "candidate_failed", reason=result["reason"])
         return SimpleNamespace(ok=False, reason=result["reason"], messages=())
+    emit_progress(on_progress, "candidate_ready")
     return SimpleNamespace(ok=True, reason=None, messages=list(candidate.messages))
 
 

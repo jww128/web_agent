@@ -6,7 +6,7 @@ from web_agent.model_calls import normalize_usage
 from web_agent.tools.result import tool_failure_kind
 
 
-def show_model_reply(message: AIMessage) -> None:
+def show_model_usage(message: AIMessage) -> None:
     usage = normalize_usage(message)
     counts = [
         f"{usage[key]:,}" if usage[key] is not None else "未知"
@@ -18,6 +18,10 @@ def show_model_reply(message: AIMessage) -> None:
         f"  用量  输入 {counts[0]} · 输出 {counts[1]} · 推理 {counts[2]} token · 缓存命中率 {hit_rate}",
         flush=True,
     )
+
+
+def show_model_reply(message: AIMessage) -> None:
+    show_model_usage(message)
     reply = message.text
     if reply.strip():
         lines = reply.split("\n")

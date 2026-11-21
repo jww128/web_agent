@@ -1194,7 +1194,7 @@ def test_console_prints_live_titles_official_replies_and_committed_tool_status(t
     assert parts[1].count("工具  local_fixture") == output.count("工具  local_fixture") == 2
     assert "工具  local_fixture · 完成\n  工具  local_fixture · 失败" in parts[1]
     assert "执行 · 1/3" in output and "回复  first execution" in output
-    assert "校验 · 未通过 · 即将复盘\n\n执行后复盘 · 1/1" in output
+    assert output.index("校验 · 未通过 · 即将复盘") < output.index("快照 · 第 1 大轮") < output.index("执行后复盘 · 1/1")
     assert "回复  review reply\n\n已完成大轮 1/10\n\n侦察 · 1/5" in output
     assert "校验 · 通过" in output
     assert "运行结束，任务状态: 完成 · 已完成大轮 1" in output
