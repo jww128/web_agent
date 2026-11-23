@@ -22,6 +22,7 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
     "facts",
     "fact_scan_sequence",
     "fact_scan_status",
+    "fact_scan_stats",
     "intents",
     "attempts",
     "environment",
@@ -187,6 +188,8 @@ class CheckpointStore:
         }
         if "fact_scan_status" in state:
             snapshot["fact_scan_status"] = state["fact_scan_status"]
+        if "fact_scan_stats" in state:
+            snapshot["fact_scan_stats"] = state["fact_scan_stats"]
 
         return self.event_store.append(
             thread_id=checkpoint.thread_id,

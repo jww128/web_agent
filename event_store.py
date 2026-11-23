@@ -41,6 +41,7 @@ class EventType(StrEnum):
 
     TOOL_CALL="tool_call"
     TOOL_RESULT="tool_result"
+    FACT_EVIDENCE = "fact_evidence"
 
     STATE_CHANGE="state_change"
     CHECKPOINT="checkpoint"

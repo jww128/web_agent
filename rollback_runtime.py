@@ -15,17 +15,7 @@ from web_agent.event_store import EventType
 from web_agent.progress_snapshot import latest_recoverable_snapshot, snapshot_is_recoverable
 from web_agent.request_preflight import preflight_request
 from web_agent.rollback_console import emit_progress, show_rollback_progress
-
-
-def fact_field_registry(value):
-    registry = json.loads(value) if value else {}
-    if not isinstance(registry, dict) or any(
-        not isinstance(name, str) or not name or not isinstance(fields, list)
-        or any(not isinstance(field, str) or not field for field in fields)
-        for name, fields in registry.items()
-    ):
-        raise ValueError("WEB_AGENT_FACT_FIELDS must be a JSON object of field-name arrays")
-    return {name: tuple(fields) for name, fields in registry.items()}
+from web_agent.fact_registry import fact_field_registry
 
 
 def settle_round(events, state, checkpoint, snapshot, *, can_continue, max_rollbacks=None,

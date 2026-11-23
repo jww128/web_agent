@@ -30,6 +30,21 @@ def emit_progress(callback, event, **details):
 def show_rollback_progress(event, details):
     mode = "紧急" if details.get("mode") == "emergency" else "普通"
     match event:
+        case "fact_registry":
+            source = {"default": "内置默认", "configured": "环境配置", "injected": "显式注入"}[details["source"]]
+            status = "已启用" if details["tools"] else "未启用"
+            line = f"事实采集 · {status} · {source} · 登记 {details['tools']} 个工具 / {details['fields']} 个字段"
+        case "fact_scan":
+            if details["status"] != "scanned":
+                label = "未启用" if details["status"] == "disabled" else "来源提交不可用"
+                line = f"  事实采集 · {label}"
+            else:
+                line = f"  事实采集 · 扫描结果 {details['scanned']} 个 · 入账 {details['admitted']} 条 · 重复观察 {details['duplicate']} 条"
+                labels = {"unregistered": "未登记结果", "failed": "失败结果", "invalid_result": "格式不符",
+                          "missing_scope": "对象依据不足", "missing_fields": "字段缺失", "invalid_fields": "字段值无效"}
+                skipped = [f"{label} {details[key]}" for key, label in labels.items() if details[key]]
+                if skipped:
+                    line += "\n  采集跳过 · " + " · ".join(skipped)
         case "snapshot_saved":
             line = f"\n快照 · 第 {details['round']} 大轮 · 已保存 {details['snapshot_id']} · 有效事实 {details['facts']} 条"
         case "snapshot_review_started":

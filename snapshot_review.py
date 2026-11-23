@@ -141,6 +141,10 @@ def snapshot_review_lines(events: EventStore, thread_id: str) -> list[str]:
         lines.append(f"第 {round_number} 大轮 · Snapshot {snapshot_id}")
         scan_status = snapshot.get("fact_scan_status")
         lines.append(f"采集 · {_scan_status_label(scan_status)}")
+        stats = snapshot.get("fact_scan_stats")
+        if stats:
+            lines.append(f"采集统计 · 扫描结果 {stats.get('scanned', 0)} 个"
+                         f" · 入账 {stats.get('admitted', 0)} 条 · 重复观察 {stats.get('duplicate', 0)} 条")
         if scan_status == "scanned":
             if previous_scanned_round == round_number - 1:
                 additions = len(facts - previous_facts)

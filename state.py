@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
@@ -64,6 +64,8 @@ class Fact(TypedDict):
 
     # 新 Fact 可以声明替代旧 Fact，但不修改旧 Fact。
     supersedes: list[str]
+    observation_key: NotRequired[str]
+    observation_value_hash: NotRequired[str]
 
 
 class Intent(TypedDict):
@@ -290,6 +292,7 @@ class State(TypedDict, total=False):
     ]
     fact_scan_sequence: int
     fact_scan_status: Literal["scanned", "disabled", "unknown"]
+    fact_scan_stats: dict[str, int]
 
     intents: Annotated[
         dict[str, Intent],

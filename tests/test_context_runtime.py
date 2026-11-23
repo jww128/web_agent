@@ -1006,7 +1006,7 @@ def test_ten_completed_rounds_and_separate_terminal_segment(tmp_path):
 
 @pytest.mark.parametrize("after_publish", [False, True])
 @pytest.mark.parametrize(("fact_fields", "scan_status"), [
-    (None, "disabled"),
+    (None, "unknown"),
     ({"sample_import": ()}, "disabled"),
     ({"sample_import": ("rows_imported",)}, "unknown"),
 ])

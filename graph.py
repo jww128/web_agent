@@ -29,8 +29,9 @@ from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
 from web_agent.tools.result import compact_invocation_error
 from web_agent._context_compression import SUMMARY_EXTRA
 from web_agent.rollback_runtime import (
-    fact_field_registry, prepare_rollback, replacement_update, settle_round, summary_input, summary_instruction,
+    prepare_rollback, replacement_update, settle_round, summary_input, summary_instruction,
 )
+from web_agent.fact_registry import configured_fact_fields
 
 RECON_TIER=5
 EXPLOIT_TIER=3
@@ -301,9 +302,13 @@ def build_graph(
         max_rollbacks: int | None = None,
 ):
     settings = settings or ContextSettings.from_environment()
-    services = services or _load_services(settings)
-    registry = fact_field_registry(os.environ.get("WEB_AGENT_FACT_FIELDS", "")) if registered_fact_fields is None else registered_fact_fields
+    configured = os.environ.get("WEB_AGENT_FACT_FIELDS")
+    registry = configured_fact_fields(configured) if registered_fact_fields is None else registered_fact_fields
     fact_fields = {name: fields for name, fields in registry.items() if fields}
+    source = "injected" if registered_fact_fields is not None else "configured" if configured and configured.strip() else "default"
+    show_rollback_progress("fact_registry", {"source": source, "tools": len(fact_fields),
+                                           "fields": sum(len(fields) for fields in fact_fields.values())})
+    services = services or _load_services(settings)
     if max_rollbacks is not None and (type(max_rollbacks) is not int or max_rollbacks < 0):
         raise ValueError("max_rollbacks must be a non-negative integer")
     builder=StateGraph(State)
@@ -511,6 +516,7 @@ def build_graph(
     def record_verify(state: State, config: RunnableConfig):
         thread_id = config["configurable"]["thread_id"]
         update = verify_node(state)
+        update["fact_scan_stats"] = {}
         if not fact_fields:
             update["fact_scan_status"] = "disabled"
         else:
@@ -519,15 +525,18 @@ def build_graph(
                 update["facts"] = collect_committed_facts(
                     events, thread_id=thread_id, checkpoint_event_id=source.event_id,
                     after_sequence=source.state.get("fact_scan_sequence", 0), registered_fields=fact_fields,
+                    diagnostics=update["fact_scan_stats"],
                 )
                 update["fact_scan_sequence"] = source.sequence
                 update["fact_scan_status"] = "scanned"
             else:
                 update["fact_scan_status"] = "unknown"
-        return persistence.commit(
+        committed = persistence.commit(
             thread_id=thread_id, node_name="verify", state_before=state, update=update,
             next_node_resolver=fixed_next_node("snapshot"), round_snapshot_pending=True,
         )
+        show_rollback_progress("fact_scan", {"status": update["fact_scan_status"], **update["fact_scan_stats"]})
+        return committed
 
     def snapshot_node(state: State, config: RunnableConfig):
         thread_id = config["configurable"]["thread_id"]
