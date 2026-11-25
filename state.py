@@ -284,6 +284,10 @@ class State(TypedDict, total=False):
     # 上下文重建次数。
     epoch: int
 
+    # RAG stores only operation/version references here; full records stay archived.
+    rag_context: dict
+    rag_control: dict
+
     # -------------------- Blackboard --------------------
 
     facts: Annotated[
@@ -367,6 +371,8 @@ def make_initial_state(
         "summary_ref": None,
         "context_control": {},
         "epoch": 0,
+        "rag_context": {},
+        "rag_control": {},
 
         "facts": {},
         "intents": {},

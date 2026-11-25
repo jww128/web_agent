@@ -18,6 +18,8 @@ CHECKPOINT_STATE_FIELDS:Final[tuple[str,...]]=(
     "summary_ref",
     "context_control",
     "epoch",
+    "rag_context",
+    "rag_control",
 
     "facts",
     "fact_scan_sequence",

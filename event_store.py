@@ -15,6 +15,10 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 
 class EventType(StrEnum):
+    RAG_QUERY_STARTED = "rag_query_started"
+    RAG_QUERY_FINISHED = "rag_query_finished"
+    RAG_SELECTION = "rag_selection"
+    RAG_PREPARED = "rag_prepared"
     CONTEXT_COMPRESSION = "context_compression"
     BRANCH_SUMMARY_SCOPE = "branch_summary_scope"
     BRANCH_SUMMARY_STARTED = "branch_summary_started"
