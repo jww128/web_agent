@@ -29,6 +29,7 @@ from web_agent.event_store import EventRecord, EventStore
 from web_agent.state import State
 from web_agent.model_calls import ModelCallRecorder
 from web_agent.input_count import model_input_counter
+from web_agent.rag_runtime import candidate_summary_message
 from web_agent.message_privacy import without_reasoning
 from web_agent._summary_batches import (
     FLASH_CONTEXT, FLASH_OUTPUT, SUMMARY_EXTRA, SummaryBatchError, summarize_batches,
@@ -81,7 +82,8 @@ def _validate_summary(raw: object) -> str:
 def _fingerprint(state: State, keep_recent: int, emergency: bool = False) -> str:
     """绑定窗口版本；模型调用期间调用方改变窗口时禁止提交旧结果。"""
     payload = {
-        "version": 2, "keep_recent": keep_recent, "emergency": emergency,
+        "version": 3 if any(m.additional_kwargs.get("rag_kind") == "candidate" for m in state["messages"]) else 2,
+        "keep_recent": keep_recent, "emergency": emergency,
         "messages": [message_to_dict(without_reasoning(m)) for m in state["messages"]],
         "summary": state.get("summary", ""),
         "summary_ref": state.get("summary_ref"), "epoch": state.get("epoch", 0),
@@ -198,7 +200,9 @@ class _ContextCompressor:
                 if original.id in covered_ids:
                     continue
                 # 为本轮资料生成独立视图；更深层仅显示引用，不递归展开。
-                message = without_reasoning(self.codec.prepare(thread_id=thread_id, message=original))
+                projected = candidate_summary_message(original, ref)
+                message = without_reasoning(projected if projected is not None else
+                                            self.codec.prepare(thread_id=thread_id, message=original))
                 history.append({"reference": ref.to_dict(), "message": message_to_dict(message)})
 
             if old_summary and previous_ref is None:

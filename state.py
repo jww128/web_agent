@@ -244,6 +244,7 @@ class RoundRecord(TypedDict):
 
 
 class RoundProgress(TypedDict, total=False):
+    resource_entries: int
     analysis_entries: int
     analysis_rounds: int
     history_calls: int

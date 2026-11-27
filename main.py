@@ -30,7 +30,7 @@ DEFAULT_RUNTIME_DIRECTORY = Path(__file__).resolve().parents[1] / ".runtime"
 # 节点注册仍由 graph.py 负责，测试会检查两处名称保持一致。
 _ENTRY_NODES = frozenset(
     {"recon", "recon_tool", "analyze", "exploit", "exploit_tool", "verify", "snapshot", "retry", "rollback_prepare"}
-    | {"context_recon", "context_analyze", "context_exploit", "analyze_tool"}
+    | {"context_recon", "context_analyze", "context_exploit", "analyze_tool", "rag_prepare", "rag_select", "rag_material"}
 )
 
 SYSTEM_PROMPT = """

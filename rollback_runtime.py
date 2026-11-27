@@ -200,5 +200,7 @@ def replacement_update(state, prepared):
         "messages": [*[RemoveMessage(id=message.id) for message in state["messages"][2:]], *prepared.messages[2:]],
         "branch_control": control, "stall_count": 0, "summary": "", "summary_ref": None,
         "context_control": {}, "epoch": state.get("epoch", 0) + 1,
+        "rag_context": {},
+        "rag_control": {"quota": deepcopy(state.get("rag_control", {}).get("quota", {}))},
         "recon_iteration": 0, "exploit_iteration": 0, "round_progress": {}, "attack_plan": "",
     }

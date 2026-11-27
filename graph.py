@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, messages_from_dict
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END,StateGraph
+from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
 from web_agent.state import RoundRecord, State
@@ -26,6 +27,9 @@ from web_agent.snapshot_review import (
     SNAPSHOT_REVIEW_EXTRA, SNAPSHOT_REVIEW_INSTRUCTION, record_snapshot_review,
 )
 from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
+from web_agent.tools.knowledge_tool import make_knowledge_tool
+from web_agent.rag_client import RagClient, RagSettings
+from web_agent.rag_runtime import RagPolicy, RagRuntime, displayed_keys, fit_candidate_messages
 from web_agent.tools.result import compact_invocation_error
 from web_agent._context_compression import SUMMARY_EXTRA
 from web_agent.rollback_runtime import (
@@ -161,12 +165,13 @@ def analyze_context(state: State):
     return [*build_context(state), HumanMessage(content=prompt + "\n" + instruction)]
 
 
-def analyze_node(state: State, *, model):
+def analyze_node(state: State, *, model, available_tools=None):
     result = model.invoke(analyze_context(state))
     progress = dict(state.get("round_progress", {}))
-    has_tools = analysis_has_tools(state)
+    has_tools = analysis_has_tools(state) if available_tools is None else bool(available_tools)
+    accepted_names = {"read_history"} if available_tools is None else set(available_tools)
     if result.tool_calls and (
-        not has_tools or not any(call["name"] == "read_history" for call in result.tool_calls)
+        not has_tools or not any(call["name"] in accepted_names for call in result.tool_calls)
     ):
         # 工具未开放时只保留正式回复，避免留下没有对应结果的工具消息组。
         result = AIMessage(id=result.id, content=result.content, usage_metadata=result.usage_metadata)
@@ -300,8 +305,15 @@ def build_graph(
         services=None,
         registered_fact_fields: Mapping[str, tuple[str, ...]] | None = None,
         max_rollbacks: int | None = None,
+        rag_settings: RagSettings | None = None,
+        rag_policy: RagPolicy | None = None,
+        rag_client=None,
 ):
     settings = settings or ContextSettings.from_environment()
+    rag_settings = rag_settings or (rag_client.settings if rag_client is not None else RagSettings.from_environment())
+    rag_policy = rag_policy or RagPolicy.from_environment()
+    if rag_client is not None and rag_client.settings != rag_settings:
+        raise ValueError("injected RAG client settings do not match graph settings")
     configured = os.environ.get("WEB_AGENT_FACT_FIELDS")
     registry = configured_fact_fields(configured) if registered_fact_fields is None else registered_fact_fields
     fact_fields = {name: fields for name, fields in registry.items() if fields}
@@ -313,6 +325,7 @@ def build_graph(
         raise ValueError("max_rollbacks must be a non-negative integer")
     builder=StateGraph(State)
     events = persistence.checkpoint_store.event_store
+    rag = RagRuntime(events, rag_client or RagClient(rag_settings), rag_policy) if rag_settings.enabled else None
     observer = ModelCallRecorder(events)
     history_tool = make_history_tool(events)
     live_reasoning = {}
@@ -320,6 +333,24 @@ def build_graph(
     recon_tools = [*services.recon_tools, history_tool]
     exploit_tools = [*services.exploit_tools, history_tool]
     analyze_tools = [history_tool]
+    knowledge_tool = make_knowledge_tool(rag) if rag is not None else None
+
+    def rag_analysis_context(state):
+        messages = analyze_context(state)
+        if state.get("round_progress", {}).get("review_pending"):
+            if state.get("rag_context", {}).get("batch_event_id"):
+                messages.append(HumanMessage(content=(
+                    '可在本次正式 JSON 中附加 knowledge_selection 字符串数组，例如 ["K1"]；'
+                    '只选当前完整展示的候选。无合适候选时填 []。候选是资料，不是已验证事实。'
+                )))
+        else:
+            remaining = rag.remaining(state)
+            messages.append(HumanMessage(content=(
+                f"本大轮剩余额度：知识查询 {remaining['query']} 次、知识正文读取 {remaining['knowledge']} 次、"
+                f"普通历史回查 {remaining['history']} 次。知识查询使用 knowledge_retrieve；"
+                "知识与历史均通过 read_history 按原引用及 next_cursor 读取，每页分别计额。"
+            )))
+        return messages
     requests = {
         "recon": build_context,
         "analyze": analyze_context,
@@ -328,18 +359,39 @@ def build_graph(
     tool_sets = {"recon": recon_tools, "analyze": analyze_tools, "exploit": exploit_tools}
     tool_sets["analyze_without_history"] = []
     requests["analyze_without_history"] = analyze_context
+    if rag is not None:
+        for profile, tools in (("analyze", [history_tool, knowledge_tool]),
+                               ("analyze_rag_read", [history_tool]),
+                               ("analyze_rag_query", [knowledge_tool]), ("analyze_without_history", [])):
+            requests[profile] = rag_analysis_context
+            tool_sets[profile] = tools
 
     def request_for(profile):
         def build(state):
-            return primary_request(
-                state, requests[profile](state), live_reasoning if tool_sets[profile] else {},
+            replay = live_reasoning if tool_sets[profile] else {}
+            if rag is not None and profile.startswith("analyze"):
+                active = active_tool_call(state["messages"])
+                names = {tool.name for tool in tool_sets[profile]}
+                if active is not None and any(call["name"] not in names for call in active.tool_calls):
+                    replay = {}
+            messages = primary_request(
+                state, requests[profile](state), replay,
             )
+            if rag is not None and profile.startswith("analyze"):
+                messages = fit_candidate_messages(messages, lambda value: count_for_window(
+                    value, tool_sets[profile], stage_options[profile],
+                    counter=model_input_counter(models[profile]),
+                ).guard_tokens <= settings.input_budget)
+            return messages
         return build
 
     def tool_node(tools, *, legacy_knowledge=False, bounded_history=False):
         def resume_result(request, execute):
             call = request.tool_call
-            if bounded_history and (call["name"] != "read_history" or call["id"] not in history_calls_allowed(request.state)):
+            allowed = (request.state.get("rag_control", {}).get("pending_tools", {}).get("allowed", [])
+                       if rag is not None else history_calls_allowed(request.state)) if bounded_history else []
+            if bounded_history and (call["name"] not in ("read_history", "knowledge_retrieve")
+                                    or call["id"] not in allowed):
                 return ToolMessage(
                     content="该工具未开放或历史回查配额已用完。",
                     name=call["name"], tool_call_id=call["id"], status="error",
@@ -361,6 +413,13 @@ def build_graph(
                 metadata = {}
                 if call["name"] == "read_history" and isinstance(content, dict) and "history_reference" in content:
                     metadata, content = content, ""
+                if rag is not None and call["name"] == "knowledge_retrieve":
+                    try:
+                        data = json.loads(content)["data"] if isinstance(content, str) else content["data"]
+                        metadata.update(rag_kind="candidate", rag_batch_event_id=data["batch_event_id"],
+                                        rag_shown_keys=[item["key"] for item in data["hits"]])
+                    except (KeyError, ValueError, TypeError):
+                        pass
                 return ToolMessage(
                     id=event.metadata["message_id"], name=call["name"], tool_call_id=call["id"],
                     content=content, additional_kwargs=metadata,
@@ -376,12 +435,15 @@ def build_graph(
     stage_options = {stage: {"thinking": {"type": "enabled"}} for stage in requests}
     stage_options["analyze"]["response_format"] = {"type": "json_object"}
     stage_options["analyze_without_history"] = stage_options["analyze"]
+    if rag is not None:
+        for profile in ("analyze_rag_read", "analyze_rag_query"):
+            stage_options[profile] = stage_options["analyze"]
     models = {
         stage: services.model.bind_tools(
             tool_sets[stage], max_tokens=settings.output_reserve,
         # JSON 模式通过 extra_body 发送，避免 SDK parse 路径要求普通工具 strict=True。
         ).bind(extra_body=stage_options[stage])
-        for stage in ("recon", "analyze", "exploit")
+        for stage in ("recon", "analyze", "exploit", *(("analyze_rag_read", "analyze_rag_query") if rag else ()))
     }
     models["analyze_without_history"] = services.model.bind(
         max_tokens=settings.output_reserve, extra_body=stage_options["analyze_without_history"],
@@ -390,21 +452,55 @@ def build_graph(
         profile: ContextBoundary(
             settings=settings, persistence=persistence, summarizer=services.summarizer,
             request_builder=request_for(profile), tools=tool_sets[profile],
-            stage="analyze" if profile == "analyze_without_history" else profile,
+            stage="analyze" if profile.startswith("analyze") else profile,
             extra=stage_options[profile], counter=model_input_counter(models[profile]),
-            request_profile=f"4e-2-4:{profile}" if profile.startswith("analyze") else None,
+            request_profile=f"{'5a-3' if rag is not None else '4e-2-4'}:{profile}" if profile.startswith("analyze") else None,
         ) for profile in requests
     }
 
     def analysis_profile(state):
+        if rag is not None:
+            progress = state.get("round_progress", {})
+            if (progress.get("review_pending")
+                    or progress.get("resource_entries", 0) >= rag_policy.query_limit + rag_policy.read_limit + 3
+                    or not (progress.get("history_pending") or progress.get("analysis_rounds", 0) < MAX_ANALYSIS_ROUNDS - 1)):
+                return "analyze_without_history"
+            remaining = rag.remaining(state)
+            read = remaining["knowledge"] > 0 or remaining["history"] > 0
+            query = remaining["query"] > 0
+            return "analyze" if read and query else "analyze_rag_read" if read else "analyze_rag_query" if query else "analyze_without_history"
         return "analyze" if analysis_has_tools(state) else "analyze_without_history"
 
     def context_analyze(state: State, config: RunnableConfig):
-        return boundaries[analysis_profile(state)].invoke(state, config)
+        if rag is None:
+            return boundaries[analysis_profile(state)].invoke(state, config)
+        entry = {}
+        if rag is not None:
+            thread_id = config["configurable"]["thread_id"]
+            context = state.get("rag_context", {})
+            scope = [state.get("branch_control", {}).get("branch_id", "root"), state.get("tier", 0)]
+            automatic = state.get("rag_control", {}).get("automatic", {})
+            node = None
+            if state.get("round_progress", {}).get("review_pending") and automatic.get("scope") != scope:
+                node = "rag_prepare"
+            elif (not state.get("round_progress", {}).get("review_pending")
+                  and context.get("selection_event_id") and not context.get("prepared_event_id")
+                  and context.get("branch_id") == scope[0]):
+                node = "rag_material"
+            if node is not None:
+                gate = persistence.commit(thread_id=thread_id, node_name=node + "_gate", state_before=state,
+                    update={}, next_node_resolver=fixed_next_node(node))
+                prepared = rag_prepare(state, config) if node == "rag_prepare" else rag_material(state, config)
+                entry = {**gate, **prepared}
+                state = {**state, **entry, "messages": add_messages(state["messages"], entry.get("messages", []))}
+        update = boundaries[analysis_profile(state)].invoke(state, config)
+        return {**entry, **update, "messages": [*entry.get("messages", []), *update.get("messages", [])]}
 
     def analysis_next(state):
         progress = state.get("round_progress", {})
         if progress.get("review_entries"):
+            if rag is not None:
+                return "rag_select"
             return "rollback_prepare" if state.get("branch_control", {}).get("preparation") else "retry"
         last = state["messages"][-1]
         if getattr(last, "tool_calls", None):
@@ -414,9 +510,38 @@ def build_graph(
             return "context_exploit"
         return "context_analyze"
 
-    bounded_history_node = tool_node(analyze_tools, bounded_history=True)
+    bounded_history_node = tool_node(tool_sets["analyze"], bounded_history=True)
 
     def analyze_tool(state: State, config: RunnableConfig):
+        if rag is not None:
+            thread_id = config["configurable"]["thread_id"]
+            control = dict(state.get("rag_control", {}))
+            pending = control.get("pending_tools", {})
+            entry_update = {}
+            if pending.get("message_id") != state["messages"][-1].id:
+                allowed, quota = rag.allocation(state, thread_id)
+                control.update(quota=quota, pending_tools={"message_id": state["messages"][-1].id,
+                                                           "allowed": sorted(allowed)})
+                entry_update = persistence.commit(thread_id=thread_id, node_name="analyze_tool_reserve",
+                    state_before=state, update={"rag_control": control},
+                    next_node_resolver=fixed_next_node("analyze_tool"))
+                state = {**state, **entry_update}
+            update = bounded_history_node.invoke(state, config={**config, "max_concurrency": 1})
+            control = dict(state["rag_control"])
+            pending = control.pop("pending_tools")
+            quota = control["quota"]
+            progress = state.get("round_progress", {})
+            update.update(rag_control=control, round_progress={**progress,
+                "analysis_entries": progress.get("analysis_entries", 1),
+                "analysis_rounds": progress.get("analysis_rounds", 1),
+                "resource_entries": progress.get("resource_entries", 0) + 1,
+                "history_calls": max(progress.get("history_calls", 0), quota.get("history_base", 0) + len(quota["history"])),
+                "history_pending": bool(pending["allowed"]),
+            })
+            committed = persistence.commit(thread_id=thread_id, node_name="analyze_tool", state_before=state,
+                update=update, next_node_resolver=fixed_next_node("context_analyze"))
+            show_tool_results(committed.get("messages", ()))
+            return {**entry_update, **committed}
         used = len(history_calls_allowed(state))
         update = bounded_history_node.invoke(state, config=config)
         progress = state.get("round_progress", {})
@@ -465,10 +590,14 @@ def build_graph(
             profile = analysis_profile(state) if stage == "analyze" else stage
             boundary = boundaries[profile]
             pending_reasoning = None
+            actual_shown = []
             class CheckedModel:
                 def invoke(self, messages):
-                    nonlocal pending_reasoning
-                    messages = primary_request(state, messages, live_reasoning if tool_sets[profile] else {})
+                    nonlocal pending_reasoning, actual_shown
+                    messages = request_for(profile)(state) if rag is not None and stage == "analyze" else primary_request(
+                        state, messages, live_reasoning if tool_sets[profile] else {})
+                    if rag is not None and stage == "analyze":
+                        actual_shown = displayed_keys(messages, state.get("rag_context", {}).get("batch_event_id"))
                     measurement = boundary.check_actual_request(state, config, messages)
                     response = observer.invoke(
                         call=lambda: models[profile].invoke(messages, config=config),
@@ -488,7 +617,12 @@ def build_graph(
                         pending_reasoning = response.additional_kwargs.get("reasoning_content")
                     return without_reasoning(without_unparsed_tool_calls(response))
 
-            update = function(state, model=CheckedModel())
+            if rag is not None and stage == "analyze":
+                update = function(state, model=CheckedModel(), available_tools=[tool.name for tool in tool_sets[profile]])
+                if state.get("round_progress", {}).get("review_pending"):
+                    update["rag_context"] = {**state.get("rag_context", {}), "displayed_keys": actual_shown}
+            else:
+                update = function(state, model=CheckedModel())
             committed = persistence.commit(
                 thread_id=config["configurable"]["thread_id"], node_name=stage,
                 state_before=state, update=update, next_node_resolver=next_node,
@@ -586,8 +720,41 @@ def build_graph(
                               can_continue=loop_router(state) != END, max_rollbacks=max_rollbacks)
         return persistence.commit(
             thread_id=thread_id, node_name="snapshot", state_before=state, update=update,
-            next_node_resolver=snapshot_checkpoint_next,
+            next_node_resolver=lambda value: (
+                "rag_prepare" if rag is not None and snapshot_checkpoint_next(value) is not None
+                else snapshot_checkpoint_next(value)
+            ),
         )
+
+    def rag_prepare(state: State, config: RunnableConfig):
+        thread_id = config["configurable"]["thread_id"]
+        source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
+        update = rag.automatic(state, thread_id, source.event_id) if (
+            rag is not None and state.get("round_progress", {}).get("review_pending")) else {}
+        committed = persistence.commit(thread_id=thread_id, node_name="rag_prepare", state_before=state,
+            update=update, next_node_resolver=fixed_next_node("context_analyze"))
+        if rag is not None:
+            context = committed.get("rag_context", {})
+            print(f"知识召回 · {context.get('status', 'skipped')} · 完整展示 {len(context.get('displayed_keys', []))} 条", flush=True)
+        return committed
+
+    def rag_select(state: State, config: RunnableConfig):
+        thread_id = config["configurable"]["thread_id"]
+        source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
+        update = rag.select(state, thread_id, source.event_id) if rag is not None else {}
+        next_node = "rollback_prepare" if state.get("branch_control", {}).get("preparation") else "retry"
+        return persistence.commit(thread_id=thread_id, node_name="rag_select", state_before=state,
+            update=update, next_node_resolver=fixed_next_node(next_node))
+
+    def rag_material(state: State, config: RunnableConfig):
+        thread_id = config["configurable"]["thread_id"]
+        source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
+        update = rag.prepare(state, thread_id, source.event_id) if rag is not None else {}
+        committed = persistence.commit(thread_id=thread_id, node_name="rag_material", state_before=state,
+            update=update, next_node_resolver=fixed_next_node("context_analyze"))
+        if committed.get("messages"):
+            print("知识正文 · 已准备有界资料及归档引用", flush=True)
+        return committed
 
     def rollback_prepare(state: State, config: RunnableConfig):
         from langchain_core.messages import convert_to_openai_messages
@@ -632,14 +799,17 @@ def build_graph(
 
         def request_builder(messages):
             prepared = {**state, "messages": messages, "summary": "", "summary_ref": None, "round_progress": {}}
-            outgoing = request_for("analyze")(prepared)
-            schemas = [convert_to_openai_tool(tool) for tool in analyze_tools]
+            if rag is not None:
+                prepared.update(rag_context={}, rag_control={"quota": state.get("rag_control", {}).get("quota", {})})
+            profile = analysis_profile(prepared)
+            outgoing = request_for(profile)(prepared)
+            schemas = [convert_to_openai_tool(tool) for tool in tool_sets[profile]]
             serialize = getattr(services.model, "_get_request_payload", None)
             if callable(serialize):
                 return serialize(outgoing, tools=schemas, max_tokens=settings.output_reserve,
-                                 extra_body=stage_options["analyze"])
+                                 extra_body=stage_options[profile])
             return {"messages": convert_to_openai_messages(outgoing), "tools": schemas,
-                    "max_tokens": settings.output_reserve, "extra_body": stage_options["analyze"]}
+                    "max_tokens": settings.output_reserve, "extra_body": stage_options[profile]}
 
         prepared = prepare_rollback(events, state, thread_id=thread_id, input_budget=settings.input_budget,
                                     evaluate=evaluate, request_builder=request_builder, compress=compress)
@@ -681,6 +851,14 @@ def build_graph(
     builder.add_node("exploit", model_node("exploit", exploit_node, fixed_next_node("exploit_tool")))
     builder.add_node("recon_tool", display_tool_node("recon_tool", tool_node(recon_tools), next_recon))
     builder.add_node("analyze_tool", analyze_tool)
+    builder.add_node("rag_prepare", rag_prepare)
+    builder.add_node("rag_select", rag_select)
+    builder.add_node("rag_material", rag_material)
+    builder.add_edge("rag_prepare", "context_analyze")
+    builder.add_edge("rag_material", "context_analyze")
+    builder.add_conditional_edges("rag_select", lambda state: (
+        "rollback_prepare" if state.get("branch_control", {}).get("preparation") else "retry"
+    ), {"rollback_prepare": "rollback_prepare", "retry": "retry"})
     builder.add_node("exploit_tool", display_tool_node(
         "exploit_tool", tool_node(exploit_tools, legacy_knowledge=True), next_exploit,
     ))
@@ -708,7 +886,7 @@ def build_graph(
         {"context_recon":"context_recon","context_analyze":"context_analyze"},
     )
     builder.add_conditional_edges("analyze", analysis_next,
-        {node: node for node in ("analyze_tool", "context_analyze", "context_exploit", "retry", "rollback_prepare")})
+        {node: node for node in ("analyze_tool", "context_analyze", "context_exploit", "retry", "rollback_prepare", "rag_select")})
     builder.add_conditional_edges("rollback_prepare", lambda state: (
         "context_analyze" if state.get("branch_control", {}).get("last_outcome") == "switched" else "retry"
     ), {"context_analyze": "context_analyze", "retry": "retry"})
@@ -720,8 +898,8 @@ def build_graph(
     )
     builder.add_edge("verify", "snapshot")
     builder.add_conditional_edges(
-        "snapshot", loop_router,
-        {"context_analyze": "context_analyze", END:END},
+        "snapshot", lambda state: "rag_prepare" if rag is not None and loop_router(state) != END else loop_router(state),
+        {"context_analyze": "context_analyze", "rag_prepare": "rag_prepare", END:END},
     )
     builder.add_edge("retry", "context_recon")
 

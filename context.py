@@ -257,7 +257,13 @@ def primary_request(state, messages, live_reasoning):
                 body = message.content if isinstance(message.content, str) else json.dumps(
                     message.content, ensure_ascii=False, separators=(",", ":"),
                 )
-                projected.append(HumanMessage(id=message.id, content=f"[已记录的工具结果]\n{identity}\n{body}"))
+                if message.additional_kwargs.get("rag_kind") == "candidate":
+                    projected.append(HumanMessage(id=message.id, content=body, additional_kwargs={
+                        key: message.additional_kwargs[key] for key in
+                        ("rag_kind", "rag_batch_event_id", "rag_shown_keys") if key in message.additional_kwargs
+                    }))
+                else:
+                    projected.append(HumanMessage(id=message.id, content=f"[已记录的工具结果]\n{identity}\n{body}"))
         else:
             projected.append(message)
     return projected

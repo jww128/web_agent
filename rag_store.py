@@ -243,6 +243,11 @@ class RagKnowledgeStore:
                 or context.get("branch_id") != batch.branch_id):
             raise ValueError("RAG selection is not for the active batch")
         known = {candidate["key"] for candidate in batch.candidates}
+        if "displayed_keys" in context:
+            shown = context["displayed_keys"]
+            if not isinstance(shown, list) or any(not isinstance(key, str) for key in shown):
+                raise ValueError("invalid displayed RAG keys")
+            known.intersection_update(shown)
         selected, rejected = [], 0
         for key in keys if isinstance(keys, list) else []:
             if not isinstance(key, str) or key not in known:
@@ -260,6 +265,9 @@ class RagKnowledgeStore:
         event = self.events.append(thread_id=thread_id, event_type=EventType.RAG_SELECTION,
                                    dedupe_key=event_key, content=data)
         return RagSelection(event.event_id, tuple(selected), rejected, context)
+
+    def load_batch(self, *, thread_id: str, batch_event_id: str) -> RagBatch:
+        return self._batch(thread_id, batch_event_id)
 
     def read_candidate(self, *, thread_id: str, batch_event_id: str, key: str) -> dict:
         """Read one published candidate for view preparation; this does not activate it."""
