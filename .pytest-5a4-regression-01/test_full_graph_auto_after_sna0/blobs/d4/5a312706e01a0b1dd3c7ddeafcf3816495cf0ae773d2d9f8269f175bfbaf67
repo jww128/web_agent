@@ -1,0 +1,1 @@
+{"data":{"additional_kwargs":{},"content":"Read sample","id":null,"invalid_tool_calls":[],"name":null,"response_metadata":{},"tool_calls":[{"args":{},"id":"count-1","name":"fixture_count","type":"tool_call"}],"type":"ai","usage_metadata":null},"type":"ai"}

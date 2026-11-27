@@ -1,0 +1,1 @@
+{"ok": true, "tool": "read_history", "data": {"section": "tool_output", "reference": {"archive_event_id": "task:1", "message_id": "tb"}, "offset": 0, "text": "second result"}, "error": ""}

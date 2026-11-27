@@ -1,0 +1,1 @@
+{"branch_id":"root","category":null,"checkpoint_event_id":"t:8","limit":3,"mode":"manual","query":"sample gap","request_key":"tool:q","round":0,"schema_version":1,"settings":{"category":null,"enabled":true,"endpoint":"http://127.0.0.1:8091/query","query_max_chars":1000,"response_max_bytes":2097152,"timeout_seconds":65}}

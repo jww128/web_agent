@@ -1,0 +1,1 @@
+{"ok": true, "tool": "read_history", "error": "", "data": {"reference": {"archive_event_id": "task:1", "message_id": "reply"}, "section": "reasoning", "text": "old-private-sentinel", "next_cursor": "1:0"}}

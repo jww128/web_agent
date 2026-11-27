@@ -81,8 +81,10 @@ def _validate_summary(raw: object) -> str:
 
 def _fingerprint(state: State, keep_recent: int, emergency: bool = False) -> str:
     """绑定窗口版本；模型调用期间调用方改变窗口时禁止提交旧结果。"""
+    reference_projection = any("history_reference" in m.additional_kwargs for m in state["messages"])
     payload = {
-        "version": 3 if any(m.additional_kwargs.get("rag_kind") == "candidate" for m in state["messages"]) else 2,
+        "version": 4 if reference_projection else (
+            3 if any(m.additional_kwargs.get("rag_kind") == "candidate" for m in state["messages"]) else 2),
         "keep_recent": keep_recent, "emergency": emergency,
         "messages": [message_to_dict(without_reasoning(m)) for m in state["messages"]],
         "summary": state.get("summary", ""),

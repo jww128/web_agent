@@ -1,0 +1,1 @@
+{"checkpoint_event_id":"t:206","fact_ids":["fact:0958f67371ed8b1d1c5f1b075b41e112423e7128c5c889afa8b2be739a0a395f"],"fact_scan_stats":{"admitted":0,"duplicate":0,"failed":0,"invalid_fields":0,"invalid_result":0,"missing_fields":0,"missing_scope":0,"scanned":0,"unregistered":0},"fact_scan_status":"scanned","round":5,"schema_version":1}

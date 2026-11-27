@@ -1,0 +1,1 @@
+{"data":{"additional_kwargs":{"history_sources":[{"archive_event_id":"task:2","message_id":"first"},{"archive_event_id":"task:3","message_id":"second"}],"process_notes":["original"]},"content":"PRIMARY_BODY\nunchanged","id":"primary","invalid_tool_calls":[],"name":null,"response_metadata":{},"tool_calls":[],"type":"ai","usage_metadata":null},"type":"ai"}

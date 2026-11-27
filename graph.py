@@ -350,6 +350,10 @@ def build_graph(
                 f"普通历史回查 {remaining['history']} 次。知识查询使用 knowledge_retrieve；"
                 "知识与历史均通过 read_history 按原引用及 next_cursor 读取，每页分别计额。"
             )))
+            continuation = rag.continuations(state)
+            if continuation:
+                messages.append(HumanMessage(content="[已读知识的继续读取入口]\n" + json.dumps(
+                    continuation, ensure_ascii=False, separators=(",", ":"))))
         return messages
     requests = {
         "recon": build_context,
@@ -530,6 +534,7 @@ def build_graph(
             control = dict(state["rag_control"])
             pending = control.pop("pending_tools")
             quota = control["quota"]
+            control = rag.remember_pages({**state, "rag_control": control}, thread_id, update.get("messages", []))
             progress = state.get("round_progress", {})
             update.update(rag_control=control, round_progress={**progress,
                 "analysis_entries": progress.get("analysis_entries", 1),

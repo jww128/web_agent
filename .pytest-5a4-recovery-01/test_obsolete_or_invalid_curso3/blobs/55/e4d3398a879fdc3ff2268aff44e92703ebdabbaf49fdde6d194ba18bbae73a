@@ -1,0 +1,1 @@
+{"data":{"additional_kwargs":{},"content":"[已记录的工具结果]\n{\"tool\":\"read_history\",\"call_id\":\"bad-cursor\"}\n{\"ok\": false, \"tool\": \"read_history\", \"data\": {}, \"error\": \"分页游标超出原文范围\", \"error_kind\": \"invalid_cursor\"}","id":"t:node:analyze_tool:tier-1:recon-0:exploit-0:epoch-0:message-0","name":null,"response_metadata":{},"type":"human"},"type":"human"}

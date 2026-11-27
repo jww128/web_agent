@@ -15,10 +15,13 @@ from web_agent._history_archive import (
     _HistoryReference,
     _REFERENCE_TAG,
     _SOURCES_TAG,
+    _RAG_REFERENCE_ONLY_TAG,
     _reference,
     _reference_stub,
+    _sources,
 )
-from web_agent.event_store import EventStore
+from web_agent.event_store import EventStore, EventType
+from web_agent.rag_references import is_rag_reference
 from web_agent._history_pages import render_page
 from web_agent.tools.result import RESULT_LIMIT, tool_result
 from web_agent.message_privacy import without_history_reasoning, without_reasoning
@@ -121,24 +124,36 @@ class _HistoryMessageCodec:
         descriptor = metadata.get(_VIEW_TAG)
         if isinstance(descriptor, dict) and descriptor.get("version") == 2:
             return self._restore_page(thread_id, message, reference, descriptor)
+        reference_only = _sources(metadata.get(_RAG_REFERENCE_ONLY_TAG, []))
         if descriptor is not None:
             descriptor = _view(descriptor, thread_id, reference)
+            excluded = [item for item in descriptor["related"]
+                        if is_rag_reference(self.archives.events, thread_id, _reference(item["reference"]))]
+            for item in excluded:
+                ref = _reference(item["reference"])
+                if ref not in reference_only:
+                    reference_only.append(ref)
             if (
                 isinstance(message.content, str) and message.content
                 and _digest(message.content) == descriptor["render_hash"]
+                and not excluded
             ):
                 # 已生成的内存视图保持不变，不重新探测缺失项或改写正文。
                 return without_reasoning(message)
             primary = self._restore_item(thread_id, descriptor["primary"])
             related = [
                 (self._restore_item(thread_id, item), item["further_references"])
-                for item in descriptor["related"]
+                for item in descriptor["related"] if item not in excluded
             ]
         else:
             primary = self._read(thread_id, reference)
             related = []
             seen = {primary.reference}
             for ref in primary.sources:
+                if is_rag_reference(self.archives.events, thread_id, ref):
+                    if ref not in reference_only:
+                        reference_only.append(ref)
+                    continue
                 result = self._read(thread_id, ref)
                 if result.reference in seen:
                     continue
@@ -166,16 +181,21 @@ class _HistoryMessageCodec:
                     "未展开引用": deepcopy(deeper),
                 })
         # 固定外层结构，不把资料穿插进主体原文。内容、顺序和格式版本可重建。
-        content = json.dumps({
+        view_content = {
             "主体消息": {
                 "引用": primary.reference.to_dict(),
                 "原文": message_to_dict(without_reasoning(primary.message)) if primary.message is not None else None,
             },
             "关联资料": available,
             "缺失项": missing,
-        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        }
+        if reference_only:
+            view_content["未展开知识引用"] = [ref.to_dict() for ref in reference_only]
+        content = json.dumps(view_content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
         result = _reference_stub(message, primary.reference)
         result.content = content
+        if reference_only:
+            result.additional_kwargs[_RAG_REFERENCE_ONLY_TAG] = [ref.to_dict() for ref in reference_only]
         result.additional_kwargs[_VIEW_TAG] = {
             "version": 1,
             "thread_id": thread_id,
@@ -215,6 +235,17 @@ class _HistoryMessageCodec:
         ):
             raise ValueError("invalid history page descriptor")
         page_ref = descriptor["page_ref"]
+        anchor = self.archives.events.get_event(reference.archive_event_id)
+        if anchor is not None and (anchor.thread_id != thread_id or anchor.event_type != EventType.MESSAGE_ARCHIVE):
+            raise ValueError("history page reference belongs to a different task or record type")
+        if anchor is None and not is_rag_reference(self.archives.events, thread_id, reference):
+            result = _reference_stub(message, reference)
+            result.additional_kwargs[_VIEW_TAG] = deepcopy(descriptor)
+            result.content = json.dumps(tool_result(
+                "read_history", {}, kind="history_unavailable", error="历史分页来源不可核对",
+            ), ensure_ascii=False)
+            result.status = "error"
+            return result
         if isinstance(message.content, str) and page_ref == f"sha256:{_digest(message.content)}":
             return without_reasoning(message)
         result = _reference_stub(message, reference)
@@ -225,11 +256,33 @@ class _HistoryMessageCodec:
                 raise ValueError("oversized history page")
             result.content = without_history_reasoning(content)
         except (OSError, ValueError):
-            result.content = json.dumps(tool_result(
-                "read_history", {}, kind="history_unavailable", error="历史分页内容不可读取",
-            ), ensure_ascii=False)
-            result.status = "error"
+            content = self._rebuild_rag_page(thread_id, reference, descriptor)
+            if content is None:
+                result.content = json.dumps(tool_result(
+                    "read_history", {}, kind="history_unavailable", error="历史分页内容不可读取",
+                ), ensure_ascii=False)
+                result.status = "error"
+                return result
+            result.content = without_history_reasoning(content)
+        try:
+            payload = json.loads(result.content)
+            if isinstance(payload, dict) and type(payload.get("ok")) is bool:
+                result.status = "success" if payload["ok"] else "error"
+        except ValueError:
+            pass
         return result
+
+    def _rebuild_rag_page(self, thread_id, reference, descriptor):
+        if not is_rag_reference(self.archives.events, thread_id, reference):
+            return None
+        payload, anchor = render_page(self.archives, thread_id, reference, descriptor["cursor"])
+        if anchor != reference or not payload["ok"]:
+            return None
+        content = json.dumps(payload, ensure_ascii=False)
+        if len(content.encode("utf-8")) > RESULT_LIMIT or descriptor["page_ref"] != "sha256:" + _digest(content):
+            return None
+        self.archives.events.blob_store.restore_verified_text(descriptor["page_ref"], content)
+        return content
 
     def to_storage(self, *, thread_id: str, message: BaseMessage) -> BaseMessage:
         prepared = self.prepare(thread_id=thread_id, message=message)

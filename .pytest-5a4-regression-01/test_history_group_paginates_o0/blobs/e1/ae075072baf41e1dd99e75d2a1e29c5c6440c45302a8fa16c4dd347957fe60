@@ -1,0 +1,1 @@
+{"data":{"additional_kwargs":{},"content":"plan","id":"assistant","invalid_tool_calls":[],"name":null,"response_metadata":{},"tool_calls":[{"args":{},"id":"a","name":"first","type":"tool_call"},{"args":{},"id":"b","name":"second","type":"tool_call"}],"type":"ai","usage_metadata":null},"type":"ai"}

@@ -155,6 +155,14 @@ class BlobStore:
             )
         return raw.decode("utf-8")
 
+    def restore_verified_text(self, content_ref: str, content: str) -> None:
+        """Atomically restore known bytes only when they match an existing content identity."""
+        digest = self._parse_reference(content_ref)
+        raw = content.encode("utf-8")
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("restored blob does not match its recorded identity")
+        self._atomic_write(self._digest_path(digest), raw)
+
     def _digest_path(self,digest:str)->Path:
         """
         不把所有 Blob 放在同一个目录。

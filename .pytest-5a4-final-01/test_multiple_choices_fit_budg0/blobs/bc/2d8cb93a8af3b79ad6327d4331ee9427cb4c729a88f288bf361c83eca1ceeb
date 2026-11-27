@@ -1,0 +1,1 @@
+{"batch_event_id":"fixture:8","branch_id":"branch-a","checkpoint_event_id":"fixture:9","input_digest":"81b67dc51d5dbd15879772fd9d14a6a03a142484b0ec4865dbc18e5a633a5fc6","keys":["K1","K2","K3","K4","K5"],"rejected":0,"schema_version":1}

@@ -10,8 +10,9 @@ from langchain_core.messages import HumanMessage
 from web_agent._history_archive import _reference
 from web_agent.event_store import EventType
 from web_agent.rag_client import RagQueryResult
+from web_agent.rag_references import is_rag_reference
 from web_agent.rag_store import RagKnowledgeStore
-from web_agent.tools.result import RESULT_LIMIT, json_bytes, tool_result
+from web_agent.tools.result import RESULT_LIMIT, bounded_rows, json_bytes, tool_result
 
 
 def _json(value):
@@ -104,9 +105,7 @@ class RagRuntime:
         try:
             args = call.get("args", {})
             ref = _reference({key: args.get(key) for key in ("archive_event_id", "message_id")})
-            found = self.store.archives.read_available(thread_id=thread_id, reference=ref)
-            if found.message is not None and (found.message.additional_kwargs.get("rag_record")
-                    or found.message.additional_kwargs.get("rag_kind") in ("candidate", "selected")):
+            if is_rag_reference(self.events, thread_id, ref):
                 return "knowledge"
         except (TypeError, ValueError):
             pass
@@ -122,6 +121,47 @@ class RagRuntime:
                 quota.setdefault(kind, []).append(call["id"])
                 remaining[kind] -= 1
         return allowed, quota
+
+    def remember_pages(self, state, thread_id, messages):
+        control = deepcopy(state.get("rag_control", {}))
+        branch = state.get("branch_control", {}).get("branch_id", "root")
+        progress = control.get("read_pages", []) if control.get("read_branch_id") == branch else []
+        for message in messages:
+            try:
+                if getattr(message, "name", None) == "read_history":
+                    pages = [(json.loads(message.content), message.additional_kwargs.get("history_view", {}).get("cursor"),
+                              message.tool_call_id)]
+                elif message.additional_kwargs.get("rag_kind") == "selected":
+                    pages = [(item["page"], None, message.id) for item in json.loads(message.content)["items"]
+                             if item.get("mode") == "page"]
+                else:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                continue
+            for payload, cursor, call_id in pages:
+                try:
+                    data = payload["data"]
+                    reference = _reference(data["reference"])
+                    if not payload["ok"] or not is_rag_reference(self.events, thread_id, reference):
+                        continue
+                    following = data.get("next_cursor")
+                    if following is not None and not isinstance(following, str):
+                        continue
+                except (KeyError, TypeError, ValueError):
+                    continue
+                progress = [item for item in progress if item["reference"] != reference.to_dict()]
+                progress.append({"reference": reference.to_dict(), "cursor": cursor,
+                                 "next_cursor": following, "call_id": call_id})
+        if progress:
+            control.update(read_branch_id=branch, read_pages=progress)
+        return control
+
+    def continuations(self, state):
+        control = state.get("rag_control", {})
+        if control.get("read_branch_id") != state.get("branch_control", {}).get("branch_id", "root"):
+            return []
+        return bounded_rows([{"reference": item["reference"], "next_cursor": item["next_cursor"]}
+                             for item in reversed(control.get("read_pages", [])) if item.get("next_cursor")][:3], 1500)
 
     def circuit_open(self, thread_id, round_number):
         for event in self.events.iter_events(thread_id):
@@ -215,4 +255,7 @@ class RagRuntime:
             return {}
         prepared = self.store.prepare_selected(thread_id=thread_id, checkpoint_event_id=checkpoint_id,
                                                selection_event_id=context["selection_event_id"])
-        return prepared.as_update(state)
+        update = prepared.as_update(state)
+        update["rag_control"] = self.remember_pages({**state, "rag_control": update["rag_control"]},
+                                                    thread_id, update.get("messages", []))
+        return update

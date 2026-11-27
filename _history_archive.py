@@ -24,6 +24,7 @@ from web_agent.event_store import EventRecord, EventStore, EventType
 
 _REFERENCE_TAG = "history_reference"
 _SOURCES_TAG = "history_sources"
+_RAG_REFERENCE_ONLY_TAG = "rag_reference_only"
 
 
 class _ArchiveOutsideRange(LookupError):
@@ -110,6 +111,10 @@ def _reference_stub(message: BaseMessage, reference: _HistoryReference) -> BaseM
         "content": "",
         "additional_kwargs": {_REFERENCE_TAG: reference.to_dict()},
     }
+    if _RAG_REFERENCE_ONLY_TAG in message.additional_kwargs:
+        common["additional_kwargs"][_RAG_REFERENCE_ONLY_TAG] = [
+            item.to_dict() for item in _sources(message.additional_kwargs[_RAG_REFERENCE_ONLY_TAG])
+        ]
     if isinstance(message, ToolMessage):
         return ToolMessage(
             **common, tool_call_id=message.tool_call_id, status=message.status
