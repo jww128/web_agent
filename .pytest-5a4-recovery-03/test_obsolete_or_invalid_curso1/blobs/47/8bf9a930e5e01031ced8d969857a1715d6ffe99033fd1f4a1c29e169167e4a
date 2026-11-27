@@ -1,1 +1,0 @@
-{"ok": false, "tool": "read_history", "data": {}, "error": "分页游标无效或版本已过期，请从同一引用首页重读", "error_kind": "invalid_cursor"}

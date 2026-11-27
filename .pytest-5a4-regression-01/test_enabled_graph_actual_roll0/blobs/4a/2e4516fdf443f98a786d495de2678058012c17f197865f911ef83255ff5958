@@ -1,1 +1,0 @@
-{"data":{"additional_kwargs":{},"content":"可在本次正式 JSON 中附加 knowledge_selection 字符串数组，例如 [\"K1\"]；只选当前完整展示的候选。无合适候选时填 []。候选是资料，不是已验证事实。","id":null,"name":null,"response_metadata":{},"type":"human"},"type":"human"}

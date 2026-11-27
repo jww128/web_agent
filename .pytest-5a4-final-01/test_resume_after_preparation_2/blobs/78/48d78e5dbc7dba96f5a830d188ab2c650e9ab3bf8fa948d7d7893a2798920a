@@ -1,1 +1,0 @@
-{"data":{"additional_kwargs":{},"content":"根据当前快照的已验证事实判断是否取得值得记录的阶段性进展。只返回 JSON 对象，字段为 progress（布尔值）、fact_ids（依据的事实 ID 数组）、reason（简短理由）。只引用当前快照提供的 ID。如果 progress 为 true，至少引用一条事实。","id":null,"name":null,"response_metadata":{},"type":"system"},"type":"system"}

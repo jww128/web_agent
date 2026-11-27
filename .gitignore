@@ -1,0 +1,4 @@
+# Disposable local test data and Python bytecode.
+/.pytest-*/
+.pytest_cache/
+__pycache__/

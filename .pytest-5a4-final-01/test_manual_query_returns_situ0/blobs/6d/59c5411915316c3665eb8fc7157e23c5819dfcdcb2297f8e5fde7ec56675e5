@@ -1,1 +1,0 @@
-{"data":{"additional_kwargs":{},"content":"本大轮剩余额度：知识查询 1 次、知识正文读取 2 次、普通历史回查 2 次。知识查询使用 knowledge_retrieve；知识与历史均通过 read_history 按原引用及 next_cursor 读取，每页分别计额。","id":null,"name":null,"response_metadata":{},"type":"human"},"type":"human"}

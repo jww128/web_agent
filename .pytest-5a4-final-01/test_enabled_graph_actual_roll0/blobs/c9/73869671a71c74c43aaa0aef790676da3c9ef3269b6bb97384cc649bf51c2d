@@ -1,1 +1,0 @@
-{"branch_id":"root","category":null,"checkpoint_event_id":"t:152","limit":5,"mode":"automatic","query":"已有观察：\nrows = 12","request_key":"automatic:[\"root\",3]","round":3,"schema_version":1,"settings":{"category":null,"enabled":true,"endpoint":"http://127.0.0.1:8091/query","query_max_chars":1000,"response_max_bytes":2097152,"timeout_seconds":65}}

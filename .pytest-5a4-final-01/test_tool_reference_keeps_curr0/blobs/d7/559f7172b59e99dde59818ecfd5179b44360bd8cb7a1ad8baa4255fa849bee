@@ -1,1 +1,0 @@
-{"data":{"additional_kwargs":{},"content":"","id":"new-request","invalid_tool_calls":[],"name":null,"response_metadata":{},"tool_calls":[{"args":{},"id":"new-call","name":"read_history","type":"tool_call"}],"type":"ai","usage_metadata":null},"type":"ai"}

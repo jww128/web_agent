@@ -1,1 +1,0 @@
-{"data":{"additional_kwargs":{},"content":"Query","id":null,"invalid_tool_calls":[],"name":null,"response_metadata":{},"tool_calls":[{"args":{"query":"sample gap"},"id":"q","name":"knowledge_retrieve","type":"tool_call"}],"type":"ai","usage_metadata":null},"type":"ai"}

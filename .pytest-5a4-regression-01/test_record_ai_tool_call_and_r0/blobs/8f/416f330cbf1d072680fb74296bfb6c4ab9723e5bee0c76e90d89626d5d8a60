@@ -1,1 +1,0 @@
-{"data":{"additional_kwargs":{},"content":"","id":"ai-001","invalid_tool_calls":[],"name":null,"response_metadata":{},"tool_calls":[{"args":{"url":"http://challenge.local"},"id":"call-001","name":"http_request","type":"tool_call"}],"type":"ai","usage_metadata":null},"type":"ai"}

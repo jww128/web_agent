@@ -1,1 +1,0 @@
-{"ok": false, "tool": "read_history", "data": {}, "error": "分页游标超出原文范围", "error_kind": "invalid_cursor"}

@@ -1,1 +1,0 @@
-{"ok": false, "tool": "knowledge_retrieve", "data": {"batch_event_id": "t:14", "status": "error", "hits": [], "unshown": [], "error_kind": "circuit_open"}, "error": "", "error_kind": "circuit_open"}

@@ -1,1 +1,0 @@
-{"data":{"additional_kwargs":{},"content":"请根据当前上下文复盘刚结束的执行阶段。输出 JSON，记录已确认的发现和下一次侦察的待确认事项。","id":null,"name":null,"response_metadata":{},"type":"human"},"type":"human"}

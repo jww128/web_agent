@@ -1,1 +1,0 @@
-{"ok": false, "tool": "knowledge_retrieve", "data": {}, "error": "参数校验失败（top_k int_type）", "error_kind": "invalid_argument"}

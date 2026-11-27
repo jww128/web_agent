@@ -1,1 +1,0 @@
-{"ok": false, "tool": "knowledge_retrieve", "data": {"batch_event_id": "t:12", "status": "error", "hits": [], "unshown": [], "error_kind": "timeout"}, "error": "", "error_kind": "timeout"}

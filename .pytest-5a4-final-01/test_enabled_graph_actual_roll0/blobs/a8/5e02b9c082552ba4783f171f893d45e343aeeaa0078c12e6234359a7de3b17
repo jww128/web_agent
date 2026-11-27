@@ -1,1 +1,0 @@
-{"batch_event_id":"t:101","hits":[{"Situation":"本地记录对象；已完成读取；计数字段存在且值为12；完整性尚未确认。","key":"K1","reference":{"archive_event_id":"t:47","message_id":"rag-card:b6bb5f56e47cd2c88b83d5d713506141b045fdba2e3b071f2895d02bd8be7710"}}],"status":"ready","unshown":[]}

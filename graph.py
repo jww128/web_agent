@@ -30,6 +30,7 @@ from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
 from web_agent.tools.knowledge_tool import make_knowledge_tool
 from web_agent.rag_client import RagClient, RagSettings
 from web_agent.rag_runtime import RagPolicy, RagRuntime, displayed_keys, fit_candidate_messages
+from web_agent.rag_console import RagConsole
 from web_agent.tools.result import compact_invocation_error
 from web_agent._context_compression import SUMMARY_EXTRA
 from web_agent.rollback_runtime import (
@@ -326,6 +327,8 @@ def build_graph(
     builder=StateGraph(State)
     events = persistence.checkpoint_store.event_store
     rag = RagRuntime(events, rag_client or RagClient(rag_settings), rag_policy) if rag_settings.enabled else None
+    rag_console = RagConsole(events, rag) if rag is not None else None
+    print("RAG · 已启用" if rag is not None else "RAG · 未启用", flush=True)
     observer = ModelCallRecorder(events)
     history_tool = make_history_tool(events)
     live_reasoning = {}
@@ -519,6 +522,7 @@ def build_graph(
     def analyze_tool(state: State, config: RunnableConfig):
         if rag is not None:
             thread_id = config["configurable"]["thread_id"]
+            mark = rag_console.begin(thread_id)
             control = dict(state.get("rag_control", {}))
             pending = control.get("pending_tools", {})
             entry_update = {}
@@ -545,6 +549,7 @@ def build_graph(
             })
             committed = persistence.commit(thread_id=thread_id, node_name="analyze_tool", state_before=state,
                 update=update, next_node_resolver=fixed_next_node("context_analyze"))
+            rag_console.tools(thread_id, state, {**state, **committed}, committed.get("messages", ()), mark)
             show_tool_results(committed.get("messages", ()))
             return {**entry_update, **committed}
         used = len(history_calls_allowed(state))
@@ -733,32 +738,37 @@ def build_graph(
 
     def rag_prepare(state: State, config: RunnableConfig):
         thread_id = config["configurable"]["thread_id"]
+        mark = rag_console.begin(thread_id) if rag_console is not None else None
         source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
         update = rag.automatic(state, thread_id, source.event_id) if (
             rag is not None and state.get("round_progress", {}).get("review_pending")) else {}
         committed = persistence.commit(thread_id=thread_id, node_name="rag_prepare", state_before=state,
             update=update, next_node_resolver=fixed_next_node("context_analyze"))
-        if rag is not None:
-            context = committed.get("rag_context", {})
-            print(f"知识召回 · {context.get('status', 'skipped')} · 完整展示 {len(context.get('displayed_keys', []))} 条", flush=True)
+        if rag is not None and update:
+            rag_console.automatic(thread_id, {**state, **committed}, mark)
         return committed
 
     def rag_select(state: State, config: RunnableConfig):
         thread_id = config["configurable"]["thread_id"]
+        mark = rag_console.begin(thread_id) if rag_console is not None else None
         source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
         update = rag.select(state, thread_id, source.event_id) if rag is not None else {}
         next_node = "rollback_prepare" if state.get("branch_control", {}).get("preparation") else "retry"
-        return persistence.commit(thread_id=thread_id, node_name="rag_select", state_before=state,
+        committed = persistence.commit(thread_id=thread_id, node_name="rag_select", state_before=state,
             update=update, next_node_resolver=fixed_next_node(next_node))
+        if rag_console is not None and update:
+            rag_console.selection(thread_id, {**state, **committed}, mark)
+        return committed
 
     def rag_material(state: State, config: RunnableConfig):
         thread_id = config["configurable"]["thread_id"]
+        mark = rag_console.begin(thread_id) if rag_console is not None else None
         source = persistence.checkpoint_store.load_latest(thread_id=thread_id)
         update = rag.prepare(state, thread_id, source.event_id) if rag is not None else {}
         committed = persistence.commit(thread_id=thread_id, node_name="rag_material", state_before=state,
             update=update, next_node_resolver=fixed_next_node("context_analyze"))
-        if committed.get("messages"):
-            print("知识正文 · 已准备有界资料及归档引用", flush=True)
+        if rag_console is not None and update:
+            rag_console.material(thread_id, {**state, **committed}, committed.get("messages", ()), mark)
         return committed
 
     def rollback_prepare(state: State, config: RunnableConfig):

@@ -1,1 +1,0 @@
-{"ok": true, "tool": "knowledge_retrieve", "data": {"batch_event_id": "t:13", "status": "ready", "hits": [{"key": "K1", "Situation": "本地记录对象；已完成读取；计数字段存在且值为12；完整性尚未确认。", "reference": {"archive_event_id": "t:12", "message_id": "rag-card:9928685b248e4a7fc90cca5e40f47a26c909fea225e888c2e0c1d9fc97d3c877"}}], "unshown": []}, "error": ""}
