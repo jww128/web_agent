@@ -9,7 +9,8 @@ from dataclasses import asdict, dataclass
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from web_agent._history_archive import _HistoryArchiveStore, _reference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _reference
 from web_agent._history_pages import render_page
 from web_agent.checkpoint import _source_checkpoint
 from web_agent.event_store import EventStore, EventType

@@ -9,22 +9,13 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage, ToolMessage, message_to_dict
 
-from web_agent._history_archive import (
-    _AvailableHistory,
-    _HistoryArchiveStore,
-    _HistoryReference,
-    _REFERENCE_TAG,
-    _SOURCES_TAG,
-    _RAG_REFERENCE_ONLY_TAG,
-    _reference,
-    _reference_stub,
-    _sources,
-)
+from web_agent.domain.history import _AvailableHistory, _HistoryReference, _REFERENCE_TAG, _SOURCES_TAG, _RAG_REFERENCE_ONLY_TAG, _reference, _reference_stub, _sources
+from web_agent._history_archive import _HistoryArchiveStore
 from web_agent.event_store import EventStore, EventType
 from web_agent.rag_references import is_rag_reference
 from web_agent._history_pages import render_page
 from web_agent.tools.result import RESULT_LIMIT, tool_result
-from web_agent.message_privacy import without_history_reasoning, without_reasoning
+from web_agent.shared.message_privacy import without_history_reasoning, without_reasoning
 
 
 _VIEW_TAG = "history_view"

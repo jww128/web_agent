@@ -16,8 +16,9 @@ from web_agent.debug_utils import show_model_reply, show_model_usage, show_tool_
 from web_agent.rollback_console import show_rollback_progress
 from web_agent.context import active_tool_call, build_context, primary_request
 from web_agent.event_store import EventType
-from web_agent.message_privacy import without_reasoning, without_unparsed_tool_calls
-from web_agent.context_runtime import ContextBoundary, ContextBudgetExceeded, ContextSettings, count_for_window, make_history_tool
+from web_agent.shared.message_privacy import without_reasoning, without_unparsed_tool_calls
+from web_agent.context_runtime import ContextBoundary, ContextBudgetExceeded, ContextSettings, make_history_tool
+from web_agent.shared.input_budget import count_for_window
 from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
 from web_agent.node_persistence import NodePersistence,fixed_next_node
 from web_agent.execution import compile_from_entry

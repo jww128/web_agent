@@ -8,7 +8,8 @@ from langgraph.graph.message import add_messages
 from openai import APITimeoutError
 
 from web_agent._context_compression import _ContextCompressor
-from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference, _reference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _HistoryReference, _reference
 from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_recorder import EventRecorder
@@ -52,7 +53,7 @@ def initial():
 
 
 def test_batches_keep_previous_summary_and_bound_full_requests(tmp_path):
-    from web_agent.context_runtime import count_for_window
+    from web_agent.shared.input_budget import count_for_window
     from web_agent._summary_batches import SUMMARY_EXTRA
 
     class IncrementalModel(Model):

@@ -8,7 +8,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from web_agent.branch_summary import SUMMARY_SECTIONS
-from web_agent.context_runtime import ContextSettings, count_for_window
+from web_agent.context_runtime import ContextSettings
+from web_agent.shared.input_budget import count_for_window
 from web_agent._summary_batches import SUMMARY_EXTRA
 from web_agent.tests import test_rollback_loop as loop
 from web_agent._branch_summary_batches import BranchSummaryBatcher

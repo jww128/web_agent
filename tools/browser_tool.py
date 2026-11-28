@@ -11,7 +11,8 @@ from playwright.sync_api import Error, TimeoutError as PlaywrightTimeout, sync_p
 
 from web_agent.tools._browser_process import BrowserProcess
 from web_agent.tools.compress import FLAG_RE, _extract_zones
-from web_agent.tools.result import clip_text, tool_result
+from web_agent.shared.json_bounds import clip_text
+from web_agent.tools.result import tool_result
 
 _QUEUE_TIMEOUT = 15
 _ACTION_TIMEOUT = 90

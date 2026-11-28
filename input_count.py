@@ -8,12 +8,13 @@ from pathlib import Path
 from types import ModuleType
 from urllib.parse import urlsplit
 
+from web_agent.shared.input_budget import COUNT_METHOD
+
 
 ASSET_DIRECTORY = Path(__file__).resolve().parents[1] / ".runtime" / "deepseek-v41"
 ENCODER_SHA256 = "13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2"
 TOKENIZER_SHA256 = "81f64d1248a68ce3663e07ab3ee48b851e5df0e32d27cb98e4c9a268151e8d99"
 MODEL_NAMES = frozenset({"deepseek-flash", "deepseek-v4-flash"})
-COUNT_METHOD = "deepseek-v41-text"
 
 
 def _verified_file(path: Path, expected_hash: str) -> bytes:

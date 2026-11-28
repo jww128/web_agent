@@ -1,14 +1,13 @@
 from __future__ import annotations
 import json
 from collections.abc import Sequence
-from typing import Any, TYPE_CHECKING
+from typing import Any
 from langchain_core.messages import BaseMessage,RemoveMessage,message_to_dict,messages_from_dict
 
 from web_agent.event_store import BlobStore
-from web_agent.message_privacy import without_reasoning
+from web_agent.shared.message_privacy import without_reasoning
 
-if TYPE_CHECKING:
-    from web_agent._history_codec import _HistoryMessageCodec
+from web_agent.domain.message_codec import HistoryMessageCodec
 
 def _encode(value: Any)->str:
     """生成形式稳定、严格的json"""
@@ -50,7 +49,7 @@ class ContextSnapshotStore:
             *,
             messages: Sequence[BaseMessage],
             thread_id: str | None = None,
-            history_codec: _HistoryMessageCodec | None = None,
+            history_codec: HistoryMessageCodec | None = None,
     )->str:
         _validate(messages)
         stored = []
@@ -61,7 +60,7 @@ class ContextSnapshotStore:
                 message = history_codec.to_storage(thread_id=thread_id, message=message)
             elif "history_reference" in message.additional_kwargs:
                 # 归档内部可保存已经轻量化的引用；展开载荷必须通过 codec。
-                from web_agent._history_archive import _reference, _reference_stub
+                from web_agent.domain.history import _reference, _reference_stub
 
                 stub = _reference_stub(message, _reference(message.additional_kwargs["history_reference"]))
                 if message_to_dict(stub) != message_to_dict(message):
@@ -92,7 +91,7 @@ class ContextSnapshotStore:
             *,
             content_ref:str,
             thread_id: str | None = None,
-            history_codec: _HistoryMessageCodec | None = None,
+            history_codec: HistoryMessageCodec | None = None,
     )->list[BaseMessage]:
         messages = [
             message

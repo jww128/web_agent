@@ -3,7 +3,8 @@
 import html
 import re
 
-from web_agent.tools.result import clip_text, json_bytes, tool_result
+from web_agent.shared.json_bounds import clip_text, json_bytes
+from web_agent.tools.result import tool_result
 
 FLAG_RE = re.compile(r"(?<![\w.\-#])(?:flag|ctfshow)\{[^\s;:,}]{4,80}\}", re.I)
 _KEEP_HEADERS = (

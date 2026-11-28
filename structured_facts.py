@@ -6,7 +6,8 @@ from collections.abc import Mapping
 
 from langchain_core.messages import ToolMessage
 
-from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _HistoryReference
 from web_agent.checkpoint import _source_checkpoint
 from web_agent.event_store import EventRecord, EventStore, EventType
 from web_agent.fact_registry import DEFAULT_FACT_FIELDS

@@ -10,7 +10,8 @@ import requests
 from langchain.tools import tool
 
 from web_agent.tools.compress import flag_in
-from web_agent.tools.result import bounded_rows, clip_text, tool_result
+from web_agent.shared.json_bounds import bounded_rows, clip_text
+from web_agent.tools.result import tool_result
 CTF_WORDLIST = [
     # 信息泄露类
     "robots.txt", "sitemap.xml", ".env", ".git/", ".svn/", ".htaccess",

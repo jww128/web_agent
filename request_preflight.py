@@ -5,10 +5,11 @@ from dataclasses import dataclass
 from sqlite3 import Error as SQLiteError
 from typing import Any, Literal
 
-from web_agent._history_archive import _HistoryArchiveStore, _reference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _reference
 from web_agent.checkpoint import _source_checkpoint
-from web_agent.context import _validate_tool_pairs
-from web_agent.context_runtime import _estimate_serialized_input
+from web_agent.shared.message_groups import _validate_tool_pairs
+from web_agent.shared.input_budget import _estimate_serialized_input
 from web_agent.event_store import EventStore
 
 

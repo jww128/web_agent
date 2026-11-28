@@ -10,11 +10,10 @@ from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from web_agent.context import build_context
-from web_agent.context_runtime import (
-    ContextBoundary, ContextBudgetExceeded, ContextSettings, estimate_input, make_history_tool,
-)
+from web_agent.context_runtime import ContextBoundary, ContextBudgetExceeded, ContextSettings, make_history_tool
+from web_agent.shared.input_budget import estimate_input
 from web_agent._context_compression import _ContextCompressor
-from web_agent._history_archive import _reference
+from web_agent.domain.history import _reference
 from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_recorder import EventRecorder

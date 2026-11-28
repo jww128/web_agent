@@ -12,7 +12,8 @@ from langchain_deepseek import ChatDeepSeek
 
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.context import build_context
-from web_agent.context_runtime import count_for_window, make_history_tool
+from web_agent.shared.input_budget import count_for_window
+from web_agent.context_runtime import make_history_tool
 from web_agent.event_store import BlobStore, EventStore
 from web_agent.input_count import load_deepseek_counter, model_input_counter
 from web_agent.model_calls import ApiBudget, ModelCallRecorder, call_records, digest

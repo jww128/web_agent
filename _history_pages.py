@@ -7,9 +7,11 @@ import re
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference
-from web_agent.tools.result import bounded_rows, clip_text, json_bytes, tool_result
-from web_agent.message_privacy import without_reasoning
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _HistoryReference
+from web_agent.shared.json_bounds import bounded_rows, clip_text, json_bytes
+from web_agent.tools.result import tool_result
+from web_agent.shared.message_privacy import without_reasoning
 
 _CURSOR = re.compile(r"v3:([0-9]{1,10}):([0-9]{1,10})")
 _TOOL = "read_history"

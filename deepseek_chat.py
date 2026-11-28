@@ -2,7 +2,7 @@ from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import AIMessage
 from langchain_deepseek import ChatDeepSeek
 
-from web_agent.context import _validate_tool_pairs
+from web_agent.shared.message_groups import _validate_tool_pairs
 
 
 class DeepSeekToolChat(ChatDeepSeek):

@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from web_agent._history_archive import _reference
+from web_agent.domain.history import _reference
 from web_agent._history_pages import render_page
 from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore

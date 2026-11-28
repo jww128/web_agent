@@ -2,7 +2,7 @@
 
 import re
 
-from web_agent._history_archive import _reference
+from web_agent.domain.history import _reference
 from web_agent.event_store import EventType
 
 

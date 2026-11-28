@@ -1,7 +1,7 @@
 """Resolve recoverable snapshots from committed evidence and review decisions."""
 
 from web_agent.checkpoint import _source_checkpoint
-from web_agent.context import _plan_message_partition
+from web_agent.shared.message_groups import _plan_message_partition
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_store import EventType
 

@@ -3,7 +3,8 @@ import json
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _HistoryReference
 from web_agent.checkpoint import CheckpointStore
 from web_agent.event_recorder import EventRecorder
 from web_agent.event_store import BlobStore, EventStore

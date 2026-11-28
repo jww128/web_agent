@@ -17,7 +17,8 @@ from langgraph.prebuilt import ToolNode
 from web_agent._context_compression import _ContextCompressor
 from web_agent.checkpoint import CheckpointStore
 from web_agent.context import build_context
-from web_agent.context_runtime import estimate_input, make_history_tool
+from web_agent.shared.input_budget import estimate_input
+from web_agent.context_runtime import make_history_tool
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_recorder import EventRecorder
 from web_agent.event_store import BlobStore, EventStore

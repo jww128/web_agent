@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.graph import END, StateGraph
 
 from web_agent._history_archive import _HistoryArchiveStore
-from web_agent._history_archive import _HistoryReference
+from web_agent.domain.history import _HistoryReference
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.checkpoint import CheckpointStore
 from web_agent.context_snapshot import ContextSnapshotStore

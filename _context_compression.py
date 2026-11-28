@@ -20,17 +20,17 @@ from langchain_core.messages import (
 from langgraph.graph.message import RemoveMessage
 from openai import APITimeoutError
 
-from web_agent._history_archive import (
-    _HistoryArchiveStore, _HistoryReference, _reference,
-)
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _HistoryReference, _reference
 from web_agent._history_codec import _HistoryMessageCodec
-from web_agent.context import KEEP, SUMMARY_FIELDS, _plan_message_partition
+from web_agent.shared.message_groups import KEEP, _plan_message_partition
+from web_agent.context import SUMMARY_FIELDS
 from web_agent.event_store import EventRecord, EventStore
 from web_agent.state import State
 from web_agent.model_calls import ModelCallRecorder
 from web_agent.input_count import model_input_counter
 from web_agent.rag_runtime import candidate_summary_message
-from web_agent.message_privacy import without_reasoning
+from web_agent.shared.message_privacy import without_reasoning
 from web_agent._summary_batches import (
     FLASH_CONTEXT, FLASH_OUTPUT, SUMMARY_EXTRA, SummaryBatchError, summarize_batches,
 )
@@ -258,7 +258,7 @@ class _ContextCompressor:
             return _CompressionResult("failed", reason)
 
     def _summarize(self, thread_id, task, history, old_summary, previous_ref, epoch, emergency):
-        from web_agent.context_runtime import count_for_window
+        from web_agent.shared.input_budget import count_for_window
 
         source = previous_ref.to_dict() if previous_ref else None
         instruction = _INSTRUCTION

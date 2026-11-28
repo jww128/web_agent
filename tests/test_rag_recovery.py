@@ -11,7 +11,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, messag
 from web_agent import _history_codec as codec_module
 from web_agent import _context_compression as compression_module
 from web_agent._context_compression import _ContextCompressor
-from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference, _reference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _HistoryReference, _reference
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.checkpoint import CheckpointStore
 from web_agent.event_store import EventType

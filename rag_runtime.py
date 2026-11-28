@@ -7,12 +7,13 @@ from dataclasses import dataclass
 
 from langchain_core.messages import HumanMessage
 
-from web_agent._history_archive import _reference
+from web_agent.domain.history import _reference
 from web_agent.event_store import EventType
 from web_agent.rag_client import RagQueryResult
 from web_agent.rag_references import is_rag_reference
 from web_agent.rag_store import RagKnowledgeStore
-from web_agent.tools.result import RESULT_LIMIT, bounded_rows, json_bytes, tool_result
+from web_agent.tools.result import RESULT_LIMIT, tool_result
+from web_agent.shared.json_bounds import bounded_rows, json_bytes
 
 
 def _json(value):

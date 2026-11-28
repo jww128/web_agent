@@ -8,7 +8,8 @@ from langchain.tools import tool
 from urllib3.exceptions import ReadTimeoutError
 
 from web_agent.tools.compress import flag_in
-from web_agent.tools.result import clip_text, tool_result
+from web_agent.shared.json_bounds import clip_text
+from web_agent.tools.result import tool_result
 
 _TOOL = "run_python_in_docker"
 _DOCKER_ERRORS = (docker.errors.DockerException, requests.exceptions.RequestException)

@@ -11,7 +11,8 @@ from web_agent import graph as workflow, main as cli
 from web_agent.event_store import EventType
 from web_agent.execution import resume_thread
 from web_agent.fact_registry import DEFAULT_FACT_FIELDS, configured_fact_fields
-from web_agent._history_archive import _HistoryArchiveStore, _HistoryReference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _HistoryReference
 from web_agent.snapshot_review import snapshot_review_lines
 from web_agent.state import make_initial_state
 from web_agent.state_projector import StateProjector

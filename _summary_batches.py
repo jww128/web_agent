@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from web_agent.tools.result import clip_text
+from web_agent.shared.json_bounds import clip_text
 
 SUMMARY_EXTRA = {"thinking": {"type": "disabled"}, "response_format": {"type": "json_object"}}
 FLASH_CONTEXT = 1_000_000

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from langchain_core.messages import AIMessage, BaseMessage, message_to_dict
-from web_agent.message_privacy import without_reasoning, without_unparsed_tool_calls
+from web_agent.shared.message_privacy import without_reasoning, without_unparsed_tool_calls
 
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.event_store import EventStore, EventType
@@ -154,8 +154,7 @@ class ModelCallRecorder:
                summary_ref=None, model_name=None, max_output=None, tools=(), extra=None,
                prefix_length=2, budget: ApiBudget | None = None, estimated_input=None,
                input_count_method=None):
-        # 函数内导入避免 runtime → compressor → recorder 的模块依赖成环。
-        from web_agent.context_runtime import estimate_input
+        from web_agent.shared.input_budget import estimate_input
         from langchain_core.utils.function_calling import convert_to_openai_tool
 
         conservative = estimate_input(messages, tools, extra) if estimated_input is None or budget is not None else None

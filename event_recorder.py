@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage,BaseMessage,HumanMessage,SystemMes
 from web_agent.event_store import EventType, EventRecord, EventStore
 from web_agent._history_codec import _HistoryMessageCodec
 from web_agent.tools.result import tool_failure_kind
-from web_agent.message_privacy import without_reasoning
+from web_agent.shared.message_privacy import without_reasoning
 
 
 class EventWriter(Protocol):

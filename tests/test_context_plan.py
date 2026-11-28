@@ -12,7 +12,7 @@ from langchain_core.messages import (
     message_to_dict,
 )
 
-from web_agent.context import _plan_message_partition
+from web_agent.shared.message_groups import _plan_message_partition
 
 
 def prefix():

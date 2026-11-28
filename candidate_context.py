@@ -7,11 +7,12 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from web_agent.branch_summary import _validate_summary
 from web_agent.checkpoint import _source_checkpoint
-from web_agent.context import _plan_message_partition
+from web_agent.shared.message_groups import _plan_message_partition
 from web_agent.context_snapshot import ContextSnapshotStore
 from web_agent.event_store import EventRecord, EventStore, EventType
 from web_agent.state import merge_immutable_records
-from web_agent._history_archive import _HistoryArchiveStore, _reference
+from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.domain.history import _reference
 
 
 def _record(events: EventStore, thread_id: str, event_id: str, kind: EventType) -> EventRecord:
