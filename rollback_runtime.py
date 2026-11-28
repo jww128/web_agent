@@ -64,8 +64,13 @@ def summary_input(events, thread_id, descriptor):
             continue
         message = messages_from_dict([events.load_content(event)])[0]
         # BaseMessage.text selects official text blocks, excluding internal blocks.
-        records.append({"event_id": event.event_id, "sequence": event.sequence,
-                        "message_id": message.id, "role": message.type, "text": message.text})
+        record = {"event_id": event.event_id, "sequence": event.sequence,
+                  "message_id": message.id, "role": message.type, "text": message.text}
+        if isinstance(message, AIMessage) and message.tool_calls:
+            record["tool_call_ids"] = [call["id"] for call in message.tool_calls]
+        if message.type == "tool":
+            record["tool_call_id"] = message.tool_call_id
+        records.append(record)
     return {"scope": descriptor, "facts": {key: state.get("facts", {})[key] for key in descriptor["fact_ids"]},
             "environment": state.get("environment", {}), "records": records}
 
@@ -116,11 +121,52 @@ def _cached_compressor(events, thread_id, key, evaluate, on_progress=None):
     return invoke
 
 
+def _use_batch_policy(events, thread_id, pending, legacy_key):
+    """Preserve old successes/unknown attempts; reopen only known local budget failures."""
+    ready = False
+    budget_failures = 0
+    has_legacy = events.get_by_dedupe_key(thread_id=thread_id,
+        dedupe_key=f"branch-summary:{pending['key']}:scope") is not None
+    for attempt in (1, 2):
+        prefix = f"branch-summary:{pending['key']}:attempt:{attempt}"
+        finished = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=prefix + ":finished")
+        started = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=prefix + ":started")
+        if finished is not None:
+            value = events.load_content(finished)
+            if value["status"] == "ready":
+                ready = True
+            elif value.get("reason") == "model_failed" and value.get("error_type") == "ContextBudgetExceeded":
+                budget_failures += 1
+            else:
+                return False
+        elif started is not None:
+            return False
+    legacy = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=legacy_key)
+    if legacy is not None:
+        value = events.load_content(legacy)
+        if value["status"] == "ready" or value.get("reason") != "model_failed":
+            return False
+        has_legacy = True
+    return not ready and (not has_legacy or budget_failures == 2)
+
+
 def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, request_builder, compress,
-                     on_progress=show_rollback_progress):
+                     on_progress=show_rollback_progress, summary_batcher=None):
     pending = state["branch_control"]["preparation"]
     emit_progress(on_progress, "prepare_started", branch_id=pending["branch_id"], checkpoint_id=pending["checkpoint_event_id"])
     key = pending["key"] + f":budget-{input_budget}"
+    if summary_batcher is not None and _use_batch_policy(events, thread_id, pending, key):
+        policy_key = "branch-summary-policy:" + pending["key"]
+        policy = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=policy_key)
+        if policy is not None and events.load_content(policy) != {"policy": summary_batcher.policy_id}:
+            raise ValueError("pending branch summary policy changed; restore its original configuration")
+        suffix = ":branch-batches-v1:" + summary_batcher.policy_id
+        key += suffix
+        summary_key = pending["key"] + suffix
+    else:
+        summary_batcher = None
+        policy_key = None
+        summary_key = pending["key"]
     saved = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=key)
     if saved is not None:
         result = events.load_content(saved)
@@ -150,10 +196,13 @@ def prepare_rollback(events, state, *, thread_id, input_budget, evaluate, reques
     if anchor is None or not snapshot_is_recoverable(events, anchor):
         result = {"status": "failed", "reason": "no_usable_snapshot"}
     else:
+        if summary_batcher is not None:
+            events.append(thread_id=thread_id, event_type=EventType.BRANCH_SUMMARY_POLICY,
+                          dedupe_key=policy_key, content={"policy": summary_batcher.policy_id})
         summary = prepare_branch_summary(
-            events, thread_id=thread_id, summary_key=pending["key"], branch_id=pending["branch_id"],
+            events, thread_id=thread_id, summary_key=summary_key, branch_id=pending["branch_id"],
             checkpoint_event_id=pending["checkpoint_event_id"], start_sequence=pending["start_sequence"], evaluate=evaluate,
-            on_progress=on_progress,
+            on_progress=on_progress, batcher=summary_batcher,
         )
         summary_result = events.load_content(summary)
         if summary_result["status"] != "ready":

@@ -6,6 +6,8 @@ _REASONS = {
     "invalid_reference": "证据引用无效", "unreadable_reference": "证据不可读",
     "invalid_environment_summary": "环境记录无效", "invalid_environment_order": "环境事件顺序无效",
     "model_failed": "模型调用失败", "interrupted_attempt": "上次调用已中断，结果未知",
+    "summary_input_too_large": "分支总结单批输入预算不足",
+    "summary_history_lost": "累计总结丢失已有引用或环境变化",
     "input_budget_exceeded": "输入超出预算", "candidate_source_invalid": "候选来源无效",
     "handoff_compression_failed": "交接压缩失败", "invalid_compressed_handoff": "压缩结果校验失败",
     "request_builder_failed": "请求组装失败", "no_usable_snapshot": "暂无可用快照",
@@ -81,6 +83,20 @@ def show_rollback_progress(event, details):
             line = f"\n回退准备 · 分支 {details['branch_id']} · 来源 {details['checkpoint_id']}"
         case "summary_started":
             line = f"  分支总结 · 第 {details['attempt']}/2 次 · 开始"
+        case "summary_batch_started":
+            line = f"  分支总结 · 批次 {details['batch']} · 第 {details['attempt']}/2 次 · 开始"
+        case "summary_batch_finished":
+            line = f"  分支总结 · 批次 {details['batch']} · 已保存"
+        case "summary_batch_reused":
+            line = f"  分支总结 · 复用已保存批次 {details['batch']}"
+        case "summary_batch_failed":
+            retry = " · 将重试该批次" if details['attempt'] == 1 and details['reason'] not in ("summary_input_too_large", "interrupted_attempt") else ""
+            line = f"  分支总结 · 批次 {details['batch']} · {reason_label(details['reason'])}{retry}"
+        case "summary_batches_reused":
+            line = "  分支总结 · 复用已保存的分批总结"
+        case "summary_batches_finished":
+            outcome = "全部已保存" if details['status'] == "ready" else reason_label(details['reason'])
+            line = f"  分支总结 · 完成 {details['batches']} 批 · {outcome} · 单批上限 {details['input_limit']}"
         case "summary_finished":
             line = f"  分支总结 · 第 {details['attempt']}/2 次 · 已保存 · 环境记录 {details['environment_count']} 条"
         case "summary_reused":

@@ -33,6 +33,8 @@ from web_agent.rag_runtime import RagPolicy, RagRuntime, displayed_keys, fit_can
 from web_agent.rag_console import RagConsole
 from web_agent.tools.result import compact_invocation_error
 from web_agent._context_compression import SUMMARY_EXTRA
+from web_agent._summary_batches import SummaryBatchError
+from web_agent._branch_summary_batches import BranchSummaryBatcher
 from web_agent.rollback_runtime import (
     prepare_rollback, replacement_update, settle_round, summary_input, summary_instruction,
 )
@@ -779,6 +781,8 @@ def build_graph(
         def invoke_secondary(messages, stage):
             measured = count_for_window(messages, extra=SUMMARY_EXTRA)
             if measured.guard_tokens > settings.summary_input_limit:
+                if stage == "branch_summary":
+                    raise SummaryBatchError("summary_input_too_large")
                 raise ContextBudgetExceeded("分支整理输入超出预算")
             model = services.summarizer
             if callable(getattr(model, "bind", None)):
@@ -826,8 +830,23 @@ def build_graph(
             return {"messages": convert_to_openai_messages(outgoing), "tools": schemas,
                     "max_tokens": settings.output_reserve, "extra_body": stage_options[profile]}
 
+        def branch_request(payload):
+            return [SystemMessage(content=summary_instruction() +
+                " Merge existing_summary with these records into the same complete JSON structure. "
+                "text_span identifies complete ordered fragments of the same source event; "
+                "message_group identifies related messages. Preserve earlier citations and environment history."),
+                HumanMessage(content=json.dumps(payload, ensure_ascii=False, sort_keys=True))]
+
+        summary_batcher = BranchSummaryBatcher(
+            payload=lambda scope: summary_input(events, thread_id, scope), make_request=branch_request,
+            measure=lambda messages: count_for_window(messages, extra=SUMMARY_EXTRA),
+            invoke=lambda messages: invoke_secondary(messages, "branch_summary"),
+            input_limit=settings.summary_input_limit, output_limit=settings.summary_output_limit,
+            model_name=getattr(services.summarizer, "model_name", type(services.summarizer).__name__),
+        ) if getattr(services, "branch_summary_evaluator", None) is None else None
         prepared = prepare_rollback(events, state, thread_id=thread_id, input_budget=settings.input_budget,
-                                    evaluate=evaluate, request_builder=request_builder, compress=compress)
+                                    evaluate=evaluate, request_builder=request_builder, compress=compress,
+                                    summary_batcher=summary_batcher)
         if prepared.ok:
             update = replacement_update(state, prepared)
             update["round_records"] = [*state.get("round_records", []), round_record(state, tier=state["tier"], outcome="completed")]

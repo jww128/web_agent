@@ -2,3 +2,5 @@
 /.pytest-*/
 .pytest_cache/
 __pycache__/
+# Local service output and process identifiers.
+/documents/v1.2_服务日志/

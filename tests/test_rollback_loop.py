@@ -129,7 +129,7 @@ def test_runtime_reaches_context_switch_and_completes(tmp_path, monkeypatch, cap
     assert "Sample count confirmed" in recalled.content
     output = capsys.readouterr().out
     stages = ["快照 · 第 4 大轮", "回退触发", "快照选择", "回退准备 · 分支 root",
-              "分支总结 · 第 1/2 次 · 开始", "候选窗口 · 开始组装与检查", "候选预检",
+              "分支总结 · 批次 1 · 第 1/2 次 · 开始", "候选窗口 · 开始组装与检查", "候选预检",
               "候选窗口 · 准备完成", "回退提交 · 开始保存", "回退完成 · root →"]
     positions = [output.index(stage) for stage in stages]
     assert positions == sorted(positions)
@@ -137,7 +137,7 @@ def test_runtime_reaches_context_switch_and_completes(tmp_path, monkeypatch, cap
     assert "连续 3/3 大轮无新增" in output
     if failure == "timeout":
         assert "摘要超时（summary_timeout）" in output
-        assert "分支总结 · 第 2/2 次 · 开始" in output
+        assert "分支总结 · 批次 1 · 第 2/2 次 · 开始" in output
         assert "synthetic timeout" not in output
 
 
@@ -175,7 +175,7 @@ def test_resume_after_preparation_reuses_summary_and_counts_switch_once(tmp_path
     result = resume_thread(thread_id="t", loader=loader, graph_factory=factory)
     recovered_output = capsys.readouterr().out
     if interrupt_at == "prepared":
-        assert "分支总结 · 复用第 1/2 次" in recovered_output
+        assert "分支总结 · 复用已保存的分批总结" in recovered_output
     elif interrupt_at is True:
         assert "回退恢复 · 复用已保存候选窗口" in recovered_output
     else:

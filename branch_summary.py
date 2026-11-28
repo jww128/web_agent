@@ -15,6 +15,7 @@ from web_agent.environment_summary import validate_environment_changes
 from web_agent.rollback_console import emit_progress
 from web_agent._history_archive import _HistoryArchiveStore
 from langchain_core.messages import HumanMessage, SystemMessage
+from web_agent._summary_batches import SummaryBatchError
 
 
 SUMMARY_SECTIONS = (
@@ -125,8 +126,9 @@ def prepare_branch_summary(
     start_sequence: int,
     evaluate: Callable[[dict[str, Any]], BaseMessage],
     on_progress: Callable[[str, dict[str, Any]], None] | None = None,
+    batcher=None,
 ) -> EventRecord:
-    """Run at most two reserved attempts per key in a serial thread.
+    """Use durable batches when supplied; legacy evaluation reserves at most two attempts.
 
     The injected evaluator supplies the model input and returns its official JSON
     response. Its descriptor fixes the committed input range across recovery.
@@ -160,6 +162,20 @@ def prepare_branch_summary(
         thread_id=thread_id, event_type=EventType.BRANCH_SUMMARY_SCOPE,
         dedupe_key=f"{prefix}:scope", content=scope,
     )
+    if batcher is not None:
+        def validate(value, *, final):
+            response = AIMessage(content=json.dumps(value, ensure_ascii=False, allow_nan=False)) if isinstance(value, dict) else value
+            try:
+                normalized = _validate_summary(response, events, thread_id, scope,
+                                               state.get("environment", {}) if final else {})
+            except ValueError as exc:
+                reason = str(exc) if str(exc) in _VALIDATION_REASONS else "invalid_summary"
+                raise SummaryBatchError(reason) from exc
+            except (LookupError, OSError) as exc:
+                raise SummaryBatchError("unreadable_reference") from exc
+            # Keep the validated draft: final environment projections must not leak into earlier prefixes.
+            return normalized if final else json.loads(response.content, object_pairs_hook=_unique_pairs)
+        return batcher.prepare(events, thread_id, scope, scope_event, validate, on_progress)
     for attempt in (1, 2):
         attempt_key = f"{prefix}:attempt:{attempt}"
         finished = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"{attempt_key}:finished")

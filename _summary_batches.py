@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+
 from web_agent.tools.result import clip_text
 
 SUMMARY_EXTRA = {"thinking": {"type": "disabled"}, "response_format": {"type": "json_object"}}
@@ -11,6 +13,36 @@ FLASH_OUTPUT = 393_216
 
 class SummaryBatchError(ValueError):
     pass
+
+
+def fold_summary_groups(groups, previous, *, build, run, resize, input_limit):
+    """Shared ordered budget packing; callers choose loss policy and persistence."""
+    pending = deque(groups)
+    if not pending:
+        _, measured = build([], previous)
+        if measured.guard_tokens > input_limit:
+            raise SummaryBatchError("summary_input_too_large")
+        return run([], previous)
+    while pending:
+        _, fixed = build([], previous)
+        if fixed.guard_tokens > input_limit:
+            raise SummaryBatchError("summary_input_too_large")
+        batch = []
+        while pending:
+            group = pending[0]
+            _, measured = build([*batch, group], previous)
+            if measured.guard_tokens > input_limit:
+                if batch:
+                    break
+                replacements = resize(group, previous)
+                if not replacements or replacements == [group]:
+                    raise SummaryBatchError("summary_input_too_large")
+                pending.popleft()
+                pending.extendleft(reversed(replacements))
+                continue
+            batch.append(pending.popleft())
+        previous = run(batch, previous)
+    return previous
 
 
 def message_groups(history):
@@ -74,26 +106,14 @@ def summarize_batches(history, previous, *, make_request, measure, invoke, input
         if measured.guard_tokens <= input_limit:
             return run(groups, previous, retry=False)
 
-    position = 0
-    while position < len(groups):
-        batch = []
-        while position < len(groups):
-            group = groups[position]
-            _, measured = build([*batch, group], previous)
-            if measured.guard_tokens > input_limit:
-                if batch:
-                    break
-                allowance = min(8192, input_limit // 2)
-                while allowance >= 16:
-                    reduced = _shorten(group, allowance)
-                    _, measured = build([reduced], previous)
-                    if measured.guard_tokens <= input_limit:
-                        group = reduced
-                        break
-                    allowance //= 2
-                else:
-                    raise SummaryBatchError("summary_input_too_large")
-            batch.append(group)
-            position += 1
-        previous = run(batch, previous)
-    return previous
+    def resize(group, summary):
+        allowance = min(8192, input_limit // 2)
+        while allowance >= 16:
+            reduced = _shorten(group, allowance)
+            _, measured = build([reduced], summary)
+            if measured.guard_tokens <= input_limit:
+                return [reduced]
+            allowance //= 2
+        raise SummaryBatchError("summary_input_too_large")
+
+    return fold_summary_groups(groups, previous, build=build, run=run, resize=resize, input_limit=input_limit)
