@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from web_agent.observability.events import EventRecorder
 from web_agent.storage.events import BlobStore, EventStore
 from web_agent.graph import EXPLOIT_TIER, exploit_router
-from web_agent.tools import browser_tool
+from web_agent.tools.packs.browser import tools as browser_tool
 from web_agent.domain.tool_results import tool_failure_kind
 
 
@@ -123,10 +123,10 @@ def test_cleanup_failure_does_not_start_a_second_session(monkeypatch):
 @pytest.mark.skipif(os.getenv("WEB_AGENT_BROWSER_SMOKE") != "1", reason="requires local Chromium")
 def test_local_chromium_click_and_hung_session_recovery(monkeypatch):
     session = browser_tool._BrowserSession()
-    monkeypatch.setattr(browser_tool, "_session", session)
+    browser = browser_tool.make_browser_tool(session)
 
     def call(action, **args):
-        message = browser_tool.browser.invoke({
+        message = browser.invoke({
             "type": "tool_call", "name": "browser", "id": action,
             "args": {"action": action, **args},
         })

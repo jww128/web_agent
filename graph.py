@@ -3,21 +3,21 @@ import os
 from collections.abc import Mapping
 from types import SimpleNamespace
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, messages_from_dict
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END,StateGraph
 from langgraph.graph.message import add_messages
-from langgraph.prebuilt import ToolNode
 
+from web_agent.tools.registry.catalog import ToolRegistry, ToolServices
+from web_agent.runtime.tool_execution import make_tool_node
 from web_agent.domain.state import RoundRecord, State
 from web_agent.runtime.facts import collect_committed_facts
-from web_agent.tools.compress import FLAG_RE
+from web_agent.tools.packs.web.response_projection import FLAG_RE
 from web_agent.debug_utils import show_model_reply, show_model_usage, show_tool_results
 from web_agent.observability.rollback_console import show_rollback_progress
 from web_agent.context.builders import active_tool_call, build_context, primary_request
-from web_agent.storage.events import EventType
 from web_agent.shared.message_privacy import without_reasoning, without_unparsed_tool_calls
-from web_agent.context.runtime import ContextBoundary, make_history_tool
+from web_agent.context.runtime import ContextBoundary
 from web_agent.context.errors import ContextBudgetExceeded
 from web_agent.context.settings import ContextSettings
 from web_agent.shared.input_budget import count_for_window
@@ -29,12 +29,10 @@ from web_agent.input_count import model_input_counter
 from web_agent.runtime.snapshots.review import (
     SNAPSHOT_REVIEW_EXTRA, SNAPSHOT_REVIEW_INSTRUCTION, record_snapshot_review,
 )
-from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
-from web_agent.tools.knowledge_tool import make_knowledge_tool
+from web_agent.tools.packs.knowledge.tools import complete_legacy_knowledge_call
 from web_agent.rag.client import RagClient, RagSettings
 from web_agent.rag.runtime import RagPolicy, RagRuntime, displayed_keys, fit_candidate_messages
 from web_agent.observability.rag_console import RagConsole
-from web_agent.tools.result import compact_invocation_error
 from web_agent.context.compression import SUMMARY_EXTRA
 from web_agent.context.summary_batches import SummaryBatchError
 from web_agent.runtime.rollback.batches import BranchSummaryBatcher
@@ -70,21 +68,15 @@ def _load_services(settings):
     # 延迟导入：本地图测试无需初始化模型、知识库或业务工具。
     from langchain.chat_models import init_chat_model
     from web_agent.deepseek_chat import DeepSeekToolChat
-    from web_agent.tools.browser_tool import browser
-    from web_agent.tools.code_exec import run_python_in_docker
-    from web_agent.tools.dirsearch_scan import dirsearch_scan
-    from web_agent.tools.http_request import http_request
-    from web_agent.tools.raw_http_request import raw_http_request
-    from web_agent.tools.source_reader import source_reader
-    from web_agent.tools.port_scan import port_scan
-    from web_agent.tools.sqlmap_scan import sqlmap_scan
+    from web_agent.tools.registry.profiles import load_static_profiles
+    profiles = load_static_profiles()
     return SimpleNamespace(
         model=DeepSeekToolChat(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
         summarizer=init_chat_model(model="deepseek-flash", model_provider="deepseek",
                                   max_tokens=settings.summary_output_limit, max_retries=0,
                                   extra_body=SUMMARY_EXTRA),
-        recon_tools=[http_request,dirsearch_scan,browser,port_scan],
-        exploit_tools=[raw_http_request,http_request,source_reader,run_python_in_docker,browser,sqlmap_scan],
+        recon_tools=profiles["recon"],
+        exploit_tools=profiles["exploit"],
     )
 
 def _search_flag(obj,regex):
@@ -335,13 +327,13 @@ def build_graph(
     rag_console = RagConsole(events, rag) if rag is not None else None
     print("RAG · 已启用" if rag is not None else "RAG · 未启用", flush=True)
     observer = ModelCallRecorder(events)
-    history_tool = make_history_tool(events)
+    history_tool, loaded_knowledge = ToolRegistry().load_tools("knowledge", ToolServices(events=events, rag=rag))
     live_reasoning = {}
     live_by_thread = {}
     recon_tools = [*services.recon_tools, history_tool]
     exploit_tools = [*services.exploit_tools, history_tool]
     analyze_tools = [history_tool]
-    knowledge_tool = make_knowledge_tool(rag) if rag is not None else None
+    knowledge_tool = loaded_knowledge if rag is not None else None
 
     def rag_analysis_context(state):
         messages = analyze_context(state)
@@ -398,51 +390,16 @@ def build_graph(
         return build
 
     def tool_node(tools, *, legacy_knowledge=False, bounded_history=False):
-        def resume_result(request, execute):
-            call = request.tool_call
-            allowed = (request.state.get("rag_control", {}).get("pending_tools", {}).get("allowed", [])
-                       if rag is not None else history_calls_allowed(request.state)) if bounded_history else []
-            if bounded_history and (call["name"] not in ("read_history", "knowledge_retrieve")
-                                    or call["id"] not in allowed):
-                return ToolMessage(
-                    content="该工具未开放或历史回查配额已用完。",
-                    name=call["name"], tool_call_id=call["id"], status="error",
-                )
-            thread_id = request.runtime.config["configurable"]["thread_id"]
-            event = events.get_by_dedupe_key(thread_id=thread_id, dedupe_key=f"tool-result:{call['id']}")
-            if event is not None:
-                if event.event_type != EventType.TOOL_RESULT or event.metadata["tool_name"] != call["name"]:
-                    raise ValueError("已记录的工具结果与待处理调用不一致")
-                following = events.iter_events(thread_id, start_sequence=event.sequence + 1,
-                                               end_sequence=event.sequence + 1)
-                snapshot = next(following, None)
-                if (snapshot is not None and snapshot.event_type == EventType.MESSAGE_SNAPSHOT
-                        and snapshot.metadata.get("message_id") == event.metadata["message_id"]):
-                    saved = messages_from_dict([events.load_content(snapshot)])[0]
-                    if isinstance(saved, ToolMessage) and saved.tool_call_id == call["id"]:
-                        return persistence.event_bridge.recorder.prepare_message(thread_id=thread_id, message=saved)
-                content = events.load_content(event)
-                metadata = {}
-                if call["name"] == "read_history" and isinstance(content, dict) and "history_reference" in content:
-                    metadata, content = content, ""
-                if rag is not None and call["name"] == "knowledge_retrieve":
-                    try:
-                        data = json.loads(content)["data"] if isinstance(content, str) else content["data"]
-                        metadata.update(rag_kind="candidate", rag_batch_event_id=data["batch_event_id"],
-                                        rag_shown_keys=[item["key"] for item in data["hits"]])
-                    except (KeyError, ValueError, TypeError):
-                        pass
-                return ToolMessage(
-                    id=event.metadata["message_id"], name=call["name"], tool_call_id=call["id"],
-                    content=content, additional_kwargs=metadata,
-                    status=event.metadata.get("message_status") or (
-                        "error" if event.metadata.get("status") == "error" else "success"
-                    ),
-                )
-            if legacy_knowledge:
-                return complete_legacy_knowledge_call(request, execute)
-            return execute(request)
-        return ToolNode(tools, handle_tool_errors=compact_invocation_error, wrap_tool_call=resume_result)
+        allowed_calls = None
+        if bounded_history:
+            allowed_calls = (
+                lambda state: state.get("rag_control", {}).get("pending_tools", {}).get("allowed", [])
+            ) if rag is not None else history_calls_allowed
+        return make_tool_node(
+            tools, events=events, recorder=persistence.event_bridge.recorder,
+            allowed_calls=allowed_calls, knowledge_enabled=rag is not None,
+            fallback=complete_legacy_knowledge_call if legacy_knowledge else None,
+        )
 
     stage_options = {stage: {"thinking": {"type": "enabled"}} for stage in requests}
     stage_options["analyze"]["response_format"] = {"type": "json_object"}

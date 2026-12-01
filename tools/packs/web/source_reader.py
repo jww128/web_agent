@@ -9,7 +9,7 @@ import requests
 import urllib3
 from langchain.tools import tool
 
-from web_agent.tools.compress import flag_in, request_failure
+from web_agent.tools.packs.web.response_projection import flag_in, request_failure
 from web_agent.shared.json_bounds import clip_text
 from web_agent.domain.tool_results import tool_result
 

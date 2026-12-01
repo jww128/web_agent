@@ -1,0 +1,7 @@
+{
+  "id": "web",
+  "version": "1.0.0",
+  "summary": "Existing web tool interfaces with bounded structured results.",
+  "tools": ["http_request", "raw_http_request", "source_reader", "dirsearch_scan", "port_scan", "sqlmap_scan"],
+  "factory": "web_agent.tools.packs.web.factory:create_tools"
+}

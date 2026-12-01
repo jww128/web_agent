@@ -1,0 +1,14 @@
+{
+  "_browser_process": "executors/browser_process",
+  "browser_tool": "packs/browser/tools",
+  "code_exec": "packs/code/tools",
+  "compress": "packs/web/response_projection",
+  "dirsearch_scan": "packs/web/dirsearch_scan",
+  "http_request": "packs/web/http_request",
+  "knowledge_tool": "packs/knowledge/tools",
+  "port_scan": "packs/web/port_scan",
+  "raw_http_request": "packs/web/raw_http_request",
+  "result": "contracts/errors",
+  "source_reader": "packs/web/source_reader",
+  "sqlmap_scan": "packs/web/sqlmap_scan"
+}

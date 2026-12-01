@@ -10,8 +10,13 @@ import pytest
 import requests
 from urllib3.exceptions import ReadTimeoutError
 
-from web_agent.tools import code_exec, dirsearch_scan, http_request, port_scan, raw_http_request
-from web_agent.tools import source_reader, sqlmap_scan
+from web_agent.tools.packs.code import tools as code_exec
+from web_agent.tools.packs.web import dirsearch_scan
+from web_agent.tools.packs.web import http_request
+from web_agent.tools.packs.web import port_scan
+from web_agent.tools.packs.web import raw_http_request
+from web_agent.tools.packs.web import source_reader
+from web_agent.tools.packs.web import sqlmap_scan
 from web_agent.domain.tool_results import RESULT_LIMIT
 
 

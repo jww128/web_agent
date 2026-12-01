@@ -10,7 +10,8 @@ from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from web_agent.context.builders import build_context
-from web_agent.context.runtime import ContextBoundary, make_history_tool
+from web_agent.tools.packs.knowledge.history import make_history_tool
+from web_agent.context.runtime import ContextBoundary
 from web_agent.context.errors import ContextBudgetExceeded
 from web_agent.context.settings import ContextSettings
 from web_agent.shared.input_budget import estimate_input
@@ -677,7 +678,7 @@ def test_legacy_knowledge_call_returns_empty_without_advertising_or_injecting(tm
 
 
 def test_invalid_registered_tool_arguments_are_not_echoed_into_context(tmp_path):
-    from web_agent.tools.http_request import http_request
+    from web_agent.tools.packs.web.http_request import http_request
 
     _, persistence, loader = runtime(tmp_path)
     state = initial()

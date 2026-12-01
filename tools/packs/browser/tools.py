@@ -1,6 +1,6 @@
 """Stateful browser tool with bounded output and recoverable Playwright sessions."""
 
-import atexit
+import weakref
 from collections import deque
 import threading
 import time
@@ -9,8 +9,8 @@ from typing import Annotated, Optional
 from langchain.tools import tool
 from playwright.sync_api import Error, TimeoutError as PlaywrightTimeout, sync_playwright
 
-from web_agent.tools._browser_process import BrowserProcess
-from web_agent.tools.compress import FLAG_RE, _extract_zones
+from web_agent.tools.executors.browser_process import BrowserProcess
+from web_agent.tools.packs.web.response_projection import FLAG_RE, _extract_zones
 from web_agent.shared.json_bounds import clip_text
 from web_agent.domain.tool_results import tool_result
 
@@ -258,27 +258,33 @@ class _BrowserSession:
                 self._condition.notify_all()
 
 
-_session = _BrowserSession()
-atexit.register(_session.close)
+def make_browser_tool(session=None):
+    """Create one tool with an independent session; injected sessions remain caller-owned."""
+    owned = session is None
+    if owned:
+        session = _BrowserSession()
 
+    @tool
+    def browser(
+        action: Annotated[str, "操作: navigate(跳转) / click(点击) / type(输入) / press(按键) / read_text(读可见文本) / read_html(读HTML) / eval(执行JS) / wait(等待) / back(后退)"],
+        url: Annotated[Optional[str], "navigate 时填目标 URL"] = None,
+        selector: Annotated[Optional[str], "click/type 用的 CSS 选择器"] = None,
+        text: Annotated[Optional[str], "type/press 时填输入，click 时可按文本匹配"] = None,
+        js: Annotated[Optional[str], "eval 时填 JavaScript"] = None,
+        milliseconds: Annotated[Optional[int], "wait 的等待毫秒数"] = 500,
+    ) -> dict:
+        """在同一浏览器会话内操作页面。超时后按提示检查页面，重建后用 navigate 打开目标。"""
+        action = action.lower()
+        required = {"navigate": url, "click": selector or text, "type": selector, "eval": js}
+        if action not in _ACTIONS:
+            return _result(action, kind="invalid_argument", error="未知浏览器操作")
+        if action in required and not required[action]:
+            return _result(action, kind="invalid_argument", error="缺少该操作所需的参数")
+        if action == "wait" and milliseconds is not None and milliseconds < 0:
+            return _result(action, kind="invalid_argument", error="等待时间必须是非负毫秒数")
+        return session.invoke(action, {"url": url, "selector": selector, "text": text,
+                                        "js": js, "milliseconds": 500 if milliseconds is None else milliseconds})
 
-@tool
-def browser(
-    action: Annotated[str, "操作: navigate(跳转) / click(点击) / type(输入) / press(按键) / read_text(读可见文本) / read_html(读HTML) / eval(执行JS) / wait(等待) / back(后退)"],
-    url: Annotated[Optional[str], "navigate 时填目标 URL"] = None,
-    selector: Annotated[Optional[str], "click/type 用的 CSS 选择器"] = None,
-    text: Annotated[Optional[str], "type/press 时填输入，click 时可按文本匹配"] = None,
-    js: Annotated[Optional[str], "eval 时填 JavaScript"] = None,
-    milliseconds: Annotated[Optional[int], "wait 的等待毫秒数"] = 500,
-) -> dict:
-    """在同一浏览器会话内操作页面。超时后按提示检查页面，重建后用 navigate 打开目标。"""
-    action = action.lower()
-    required = {"navigate": url, "click": selector or text, "type": selector, "eval": js}
-    if action not in _ACTIONS:
-        return _result(action, kind="invalid_argument", error="未知浏览器操作")
-    if action in required and not required[action]:
-        return _result(action, kind="invalid_argument", error="缺少该操作所需的参数")
-    if action == "wait" and milliseconds is not None and milliseconds < 0:
-        return _result(action, kind="invalid_argument", error="等待时间必须是非负毫秒数")
-    return _session.invoke(action, {"url": url, "selector": selector, "text": text,
-                                    "js": js, "milliseconds": 500 if milliseconds is None else milliseconds})
+    if owned:
+        weakref.finalize(browser, session.close)
+    return browser

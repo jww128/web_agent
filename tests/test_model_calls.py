@@ -180,7 +180,7 @@ def test_keyboard_interrupt_is_recorded_and_propagated(tmp_path):
 
 def test_real_sdk_binds_json_mode_after_tools_without_network(tmp_path):
     from langchain_deepseek import ChatDeepSeek
-    from web_agent.context.runtime import make_history_tool
+    from web_agent.tools.packs.knowledge.history import make_history_tool
     model = ChatDeepSeek(model="deepseek-flash", api_key="local-placeholder-not-used", max_retries=0)
     bound = model.bind_tools([make_history_tool(store(tmp_path))]).bind(extra_body={"response_format": {"type": "json_object"}})
     assert bound.kwargs["extra_body"]["response_format"] == {"type": "json_object"}

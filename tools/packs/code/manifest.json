@@ -1,0 +1,7 @@
+{
+  "id": "code",
+  "version": "1.0.0",
+  "summary": "Existing container execution adapter with bounded results.",
+  "tools": ["run_python_in_docker"],
+  "factory": "web_agent.tools.packs.code.factory:create_tools"
+}

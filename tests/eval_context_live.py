@@ -18,7 +18,7 @@ from web_agent.context.compression import _ContextCompressor
 from web_agent.storage.checkpoint import CheckpointStore
 from web_agent.context.builders import build_context
 from web_agent.shared.input_budget import estimate_input
-from web_agent.context.runtime import make_history_tool
+from web_agent.tools.packs.knowledge.history import make_history_tool
 from web_agent.storage.context_snapshot import ContextSnapshotStore
 from web_agent.observability.events import EventRecorder
 from web_agent.storage.events import BlobStore, EventStore

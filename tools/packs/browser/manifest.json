@@ -1,0 +1,7 @@
+{
+  "id": "browser",
+  "version": "1.0.0",
+  "summary": "Session-scoped browser adapter with timeout and recovery states.",
+  "tools": ["browser"],
+  "factory": "web_agent.tools.packs.browser.factory:create_tools"
+}

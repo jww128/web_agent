@@ -1,0 +1,7 @@
+{
+  "id": "knowledge",
+  "version": "1.0.0",
+  "summary": "History pagination and optional knowledge retrieval, bound to runtime services.",
+  "tools": ["read_history", "knowledge_retrieve"],
+  "factory": "web_agent.tools.packs.knowledge.factory:create_tools"
+}
