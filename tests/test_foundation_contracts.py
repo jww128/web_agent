@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from web_agent.context_snapshot import ContextSnapshotStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
 from web_agent.domain.history import _HistoryReference, _reference
-from web_agent.event_store import BlobStore, EventStore, EventType
+from web_agent.storage.events import BlobStore, EventStore, EventType
 from web_agent.model_calls import ApiBudget, ApiBudgetExceeded, ModelCallRecorder, call_records
 from web_agent.shared.input_budget import count_for_window, estimate_input
 from web_agent.shared.json_bounds import bounded_rows, clip_text, json_bytes

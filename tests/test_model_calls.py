@@ -3,8 +3,8 @@ from decimal import Decimal
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.event_recorder import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.observability.events import EventRecorder
 from web_agent.model_calls import ApiBudget, ApiBudgetExceeded, ModelCallRecorder, call_records, normalize_usage
 from web_agent.tests.eval_context_live import aggregate, grade_readback
 
@@ -180,7 +180,7 @@ def test_keyboard_interrupt_is_recorded_and_propagated(tmp_path):
 
 def test_real_sdk_binds_json_mode_after_tools_without_network(tmp_path):
     from langchain_deepseek import ChatDeepSeek
-    from web_agent.context_runtime import make_history_tool
+    from web_agent.context.runtime import make_history_tool
     model = ChatDeepSeek(model="deepseek-flash", api_key="local-placeholder-not-used", max_retries=0)
     bound = model.bind_tools([make_history_tool(store(tmp_path))]).bind(extra_body={"response_format": {"type": "json_object"}})
     assert bound.kwargs["extra_body"]["response_format"] == {"type": "json_object"}

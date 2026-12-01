@@ -10,11 +10,11 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage, messages_from_dict, message_to_dict
 from langchain_deepseek import ChatDeepSeek
 
-from web_agent._history_codec import _HistoryMessageCodec
-from web_agent.context import build_context
+from web_agent.storage.history.codec import _HistoryMessageCodec
+from web_agent.context.builders import build_context
 from web_agent.shared.input_budget import count_for_window
-from web_agent.context_runtime import make_history_tool
-from web_agent.event_store import BlobStore, EventStore
+from web_agent.context.runtime import make_history_tool
+from web_agent.storage.events import BlobStore, EventStore
 from web_agent.input_count import load_deepseek_counter, model_input_counter
 from web_agent.model_calls import ApiBudget, ModelCallRecorder, call_records, digest
 from web_agent.tests.eval_context_live import DEFAULT_DIRECTORY, MODEL, THREAD, fixtures

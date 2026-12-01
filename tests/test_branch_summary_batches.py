@@ -7,16 +7,16 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.messages import AIMessage
 
-from web_agent.branch_summary import SUMMARY_SECTIONS
-from web_agent.context_runtime import ContextSettings
+from web_agent.runtime.rollback.summary import SUMMARY_SECTIONS
+from web_agent.context.settings import ContextSettings
 from web_agent.shared.input_budget import count_for_window
-from web_agent._summary_batches import SUMMARY_EXTRA
+from web_agent.context.summary_batches import SUMMARY_EXTRA
 from web_agent.tests import test_rollback_loop as loop
-from web_agent._branch_summary_batches import BranchSummaryBatcher
-from web_agent.branch_summary import prepare_branch_summary
-from web_agent.checkpoint import CheckpointStore
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.rollback_runtime import _use_batch_policy, prepare_rollback
+from web_agent.runtime.rollback.batches import BranchSummaryBatcher
+from web_agent.runtime.rollback.summary import prepare_branch_summary
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.rollback.runtime import _use_batch_policy, prepare_rollback
 
 
 @pytest.fixture(autouse=True)
@@ -358,7 +358,7 @@ def test_legacy_ready_summary_and_candidate_survive_upgrade_without_model_replay
     _, persistence, loader, secondary, primary, settings = loop.start_loop(tmp_path, monkeypatch, interrupt_commit="prepared")
     assert secondary.calls == 1
     monkeypatch.setattr(loop.workflow, "BranchSummaryBatcher", original)
-    from web_agent.execution import resume_thread
+    from web_agent.runtime.execution import resume_thread
     def build(entry):
         return loop.workflow.build_graph(persistence=persistence, entry_node=entry, settings=settings,
             services=SimpleNamespace(model=primary, summarizer=secondary, recon_tools=[loop.fixture_import], exploit_tools=[]),

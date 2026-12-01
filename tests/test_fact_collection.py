@@ -8,15 +8,15 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.tools import tool
 
 from web_agent import graph as workflow, main as cli
-from web_agent.event_store import EventType
-from web_agent.execution import resume_thread
-from web_agent.fact_registry import DEFAULT_FACT_FIELDS, configured_fact_fields
-from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.storage.events import EventType
+from web_agent.runtime.execution import resume_thread
+from web_agent.domain.fact_fields import DEFAULT_FACT_FIELDS, configured_fact_fields
+from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.domain.history import _HistoryReference
-from web_agent.snapshot_review import snapshot_review_lines
-from web_agent.state import make_initial_state
-from web_agent.state_projector import StateProjector
-from web_agent.structured_facts import collect_committed_facts, extract_verified_facts
+from web_agent.runtime.snapshots.review import snapshot_review_lines
+from web_agent.domain.state import make_initial_state
+from web_agent.runtime.state_projector import StateProjector
+from web_agent.runtime.facts import collect_committed_facts, extract_verified_facts
 from web_agent.tests.test_context_runtime import Primary, runtime
 from web_agent.tests.test_rollback_loop import SummaryModel
 
@@ -159,7 +159,7 @@ def test_legacy_facts_are_not_rewritten_on_rescan(tmp_path):
 
 
 def test_invalid_configuration_fails_before_loading_services(tmp_path, monkeypatch):
-    from web_agent.context_runtime import ContextSettings
+    from web_agent.context.settings import ContextSettings
 
     _, persistence, _ = runtime(tmp_path)
     monkeypatch.setenv("WEB_AGENT_FACT_FIELDS", "[]")

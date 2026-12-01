@@ -3,13 +3,13 @@ import pytest
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.progress_snapshot import latest_recoverable_snapshot
-from web_agent.rollback_runtime import _cached_compressor, fact_field_registry, settle_round
-from web_agent.snapshot_review import record_snapshot_review, set_snapshot_review_grade
-from web_agent.rollback_console import show_rollback_progress
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.snapshots.progress import latest_recoverable_snapshot
+from web_agent.runtime.rollback.runtime import _cached_compressor, fact_field_registry, settle_round
+from web_agent.runtime.snapshots.review import record_snapshot_review, set_snapshot_review_grade
+from web_agent.observability.rollback_console import show_rollback_progress
 
 
 def test_review_baseline_uses_eligible_snapshot_and_records_empty_fact_change(tmp_path):

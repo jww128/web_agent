@@ -9,8 +9,8 @@ from langchain_core.messages import (
 )
 from langgraph.graph.message import add_messages
 
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_store import BlobStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.storage.events import BlobStore
 
 
 def test_removed_messages_remain_in_old_snapshot(tmp_path):

@@ -4,9 +4,9 @@ from copy import deepcopy
 import pytest
 from langchain_core.messages import AIMessage
 
-from web_agent.branch_summary import SUMMARY_SECTIONS, prepare_branch_summary
-from web_agent.checkpoint import CheckpointStore
-from web_agent.event_store import BlobStore, EventStore, EventType
+from web_agent.runtime.rollback.summary import SUMMARY_SECTIONS, prepare_branch_summary
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
 
 
 @pytest.fixture

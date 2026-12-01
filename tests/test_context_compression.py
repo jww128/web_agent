@@ -7,19 +7,19 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.graph.message import add_messages
 from openai import APITimeoutError
 
-from web_agent._context_compression import _ContextCompressor
-from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.context.compression import _ContextCompressor
+from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.domain.history import _HistoryReference, _reference
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.graph_event_bridge import NodeOutputRecorder
-from web_agent.message_rebuilder import MessageRebuilder
-from web_agent.node_persistence import NodePersistence, fixed_next_node
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.state import make_initial_state
-from web_agent.state_projector import StateProjector
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.observability.graph_events import NodeOutputRecorder
+from web_agent.runtime.message_rebuilder import MessageRebuilder
+from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.domain.state import make_initial_state
+from web_agent.runtime.state_projector import StateProjector
 
 
 def summary(text):
@@ -54,7 +54,7 @@ def initial():
 
 def test_batches_keep_previous_summary_and_bound_full_requests(tmp_path):
     from web_agent.shared.input_budget import count_for_window
-    from web_agent._summary_batches import SUMMARY_EXTRA
+    from web_agent.context.summary_batches import SUMMARY_EXTRA
 
     class IncrementalModel(Model):
         def invoke(self, messages):

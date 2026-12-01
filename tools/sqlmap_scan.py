@@ -8,7 +8,7 @@ from typing import Annotated, Optional
 from langchain.tools import tool
 
 from web_agent.shared.json_bounds import bounded_rows, clip_text
-from web_agent.tools.result import tool_result
+from web_agent.domain.tool_results import tool_result
 
 _TOOL = "sqlmap_scan"
 _PARAMETER = re.compile(r"^\s*Parameter:\s*(.*?)\s*\(([^)]+)\)", re.I | re.M)

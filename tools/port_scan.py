@@ -10,7 +10,7 @@ from langchain.tools import tool
 
 from web_agent.tools.compress import flag_in
 from web_agent.shared.json_bounds import clip_text
-from web_agent.tools.result import tool_result
+from web_agent.domain.tool_results import tool_result
 DEFAULT_PORTS="21,22,23,25,53,80,110,135,139,143,443,445,993,995,1433,1521,3306,3389,5432,5900,6379,8080,8443,9000"
 KNOWN = {
     21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 80: "http",

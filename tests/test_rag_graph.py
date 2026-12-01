@@ -9,18 +9,18 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.tools import tool
 
 from web_agent import graph as workflow
-from web_agent._context_compression import _ContextCompressor
-from web_agent._history_archive import _HistoryArchiveStore
-from web_agent.context_runtime import ContextSettings
-from web_agent.event_store import EventType
-from web_agent.execution import resume_thread
-from web_agent.rag_client import RagQueryResult, RagSettings
-from web_agent.rag_runtime import RagPolicy, RagRuntime, displayed_keys, fit_candidate_messages
-from web_agent.rollback_runtime import replacement_update
+from web_agent.context.compression import _ContextCompressor
+from web_agent.storage.history.archive import _HistoryArchiveStore
+from web_agent.context.settings import ContextSettings
+from web_agent.storage.events import EventType
+from web_agent.runtime.execution import resume_thread
+from web_agent.rag.client import RagQueryResult, RagSettings
+from web_agent.rag.runtime import RagPolicy, RagRuntime, displayed_keys, fit_candidate_messages
+from web_agent.runtime.rollback.runtime import replacement_update
 from web_agent.tests.test_context_runtime import Summarizer, runtime
 from web_agent.tests.test_rag_client import card
 from web_agent.tests.test_rag_store import Client
-from web_agent.state import make_initial_state
+from web_agent.domain.state import make_initial_state
 
 
 CONFIG = {"configurable": {"thread_id": "t"}, "recursion_limit": 1000}

@@ -9,20 +9,20 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph.state import CompiledStateGraph
 
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore
-from web_agent.execution import resume_thread
-from web_agent.graph_event_bridge import NodeOutputRecorder
-from web_agent.message_rebuilder import MessageRebuilder
-from web_agent.node_persistence import NodePersistence
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.snapshot_review import (
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore
+from web_agent.runtime.execution import resume_thread
+from web_agent.observability.graph_events import NodeOutputRecorder
+from web_agent.runtime.message_rebuilder import MessageRebuilder
+from web_agent.runtime.node_persistence import NodePersistence
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.runtime.snapshots.review import (
     SNAPSHOT_REVIEW_GRADES, set_snapshot_review_grade, snapshot_diff_lines, snapshot_review_lines,
 )
-from web_agent.state import State, make_initial_state
-from web_agent.state_projector import StateProjector
+from web_agent.domain.state import State, make_initial_state
+from web_agent.runtime.state_projector import StateProjector
 
 
 DEFAULT_RUNTIME_DIRECTORY = Path(__file__).resolve().parents[1] / ".runtime"
@@ -95,7 +95,7 @@ def _build_graph(
     from dotenv import load_dotenv
 
     load_dotenv()
-    from web_agent.context_runtime import ContextSettings
+    from web_agent.context.settings import ContextSettings
     settings = ContextSettings.from_environment()
     from web_agent.graph import build_graph
 

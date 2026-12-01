@@ -1,8 +1,8 @@
 from langchain_core.messages import AIMessage, ToolMessage
 
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore
-from web_agent.message_rebuilder import MessageRebuilder
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore
+from web_agent.runtime.message_rebuilder import MessageRebuilder
 
 
 def test_ai_and_tool_messages_round_trip(tmp_path):

@@ -16,8 +16,8 @@ from decimal import Decimal
 from langchain_core.messages import AIMessage, BaseMessage, message_to_dict
 from web_agent.shared.message_privacy import without_reasoning, without_unparsed_tool_calls
 
-from web_agent._history_codec import _HistoryMessageCodec
-from web_agent.event_store import EventStore, EventType
+from web_agent.storage.history.codec import _HistoryMessageCodec
+from web_agent.storage.events import EventStore, EventType
 
 
 def encode(value):

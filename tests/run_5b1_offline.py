@@ -45,18 +45,20 @@ def protect_files(event, args):
     if event != "open" or not isinstance(args[0], (str, bytes, os.PathLike)):
         return
     path = Path(os.fsdecode(args[0]))
-    if any(part.lower() in {".runtime", ".runtime_eval"} for part in path.parts):
+    if any(part.lower() in {".runtime", ".runtime_eval", "题目实测"} for part in path.parts):
         raise AssertionError("5B-1 offline check forbids runtime data and assets")
     if path.name == ".env" or (path.name.startswith(".env.") and not path.name.endswith(".example")):
         raise AssertionError("5B-1 offline check forbids credential files")
 
 
-def main():
+def main(*, stage="5B-1", additional_files=(), contract_files=("test_foundation_contracts.py",), deselect=()):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", action="store_true", help="Run only existing cases")
     parser.add_argument("--collect-only", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT.parent))
+    import web_agent
+    web_agent.__path__ = [str(ROOT)]
     os.chdir(ROOT.parent)
     for key in list(os.environ):
         if (key.endswith(("_API_KEY", "_API_TOKEN"))
@@ -87,13 +89,15 @@ def main():
     import pytest
     files = list(BASELINE_FILES)
     if not args.baseline:
-        files.extend((*REGRESSION_FILES, "test_foundation_contracts.py"))
-    temp = ROOT / (".pytest-5b1-" + uuid.uuid4().hex[:12])
-    print(f"5B-1 package: {ROOT}\n5B-1 temporary storage: {temp}", flush=True)
+        files.extend((*REGRESSION_FILES, *additional_files, *contract_files))
+    assert len(files) == len(set(files)), "duplicate offline test selection"
+    temp = ROOT / (".pytest-" + stage.lower().replace("-", "") + "-" + uuid.uuid4().hex[:12])
+    print(f"{stage} package: {ROOT}\n{stage} temporary storage: {temp}", flush=True)
     options = ["-p", "no:cacheprovider", "-q", "--tb=short", "--show-capture=no",
                "--basetemp", str(temp), "--confcutdir", str(ROOT / "tests")]
     if args.collect_only:
         options.append("--collect-only")
+    options.extend("--deselect=web_agent/tests/" + name for name in deselect)
     return pytest.main([*options, *(str(ROOT / "tests" / name) for name in files)])
 
 

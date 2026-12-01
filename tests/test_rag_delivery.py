@@ -9,13 +9,13 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from web_agent import graph as workflow, main as cli
-from web_agent._history_archive import _HistoryArchiveStore
-from web_agent.checkpoint import CheckpointStore
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.node_persistence import fixed_next_node
-from web_agent.rag_client import RagQueryResult
-from web_agent.rag_console import RagConsole
-from web_agent.rag_runtime import RagPolicy, RagRuntime
+from web_agent.storage.history.archive import _HistoryArchiveStore
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.node_persistence import fixed_next_node
+from web_agent.rag.client import RagQueryResult
+from web_agent.observability.rag_console import RagConsole
+from web_agent.rag.runtime import RagPolicy, RagRuntime
 from web_agent.tests.test_context_runtime import Summarizer
 from web_agent.tests.test_rag_client import card
 from web_agent.tests.test_rag_graph import CONFIG, Model, call, fixture_count, state

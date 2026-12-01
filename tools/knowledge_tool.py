@@ -2,7 +2,7 @@
 
 from langchain.tools import tool
 
-from web_agent.tools.result import tool_result
+from web_agent.domain.tool_results import tool_result
 
 
 def make_knowledge_tool(runtime):

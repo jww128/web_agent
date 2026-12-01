@@ -1,7 +1,7 @@
 from langchain_core.messages import AIMessage
 
 from web_agent.debug_utils import show_model_usage
-from web_agent.rollback_console import show_rollback_progress
+from web_agent.observability.rollback_console import show_rollback_progress
 
 
 def test_secondary_usage_displays_counts_without_serialized_summary(capsys):

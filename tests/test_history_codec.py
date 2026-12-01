@@ -5,21 +5,21 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict
 from langgraph.graph import END, StateGraph
 
-from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.domain.history import _HistoryReference
-from web_agent._history_codec import _HistoryMessageCodec
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.execution import compile_from_entry, resume_thread
-from web_agent.graph_event_bridge import NodeOutputRecorder
-from web_agent.message_rebuilder import MessageRebuilder
-from web_agent.node_persistence import NodePersistence, fixed_next_node
-from web_agent.node_wrappers import wrap_function_node
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.state import State, make_initial_state
-from web_agent.state_projector import StateProjector
+from web_agent.storage.history.codec import _HistoryMessageCodec
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.execution import compile_from_entry, resume_thread
+from web_agent.observability.graph_events import NodeOutputRecorder
+from web_agent.runtime.message_rebuilder import MessageRebuilder
+from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
+from web_agent.runtime.node_wrappers import wrap_function_node
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.domain.state import State, make_initial_state
+from web_agent.runtime.state_projector import StateProjector
 
 
 def runtime(tmp_path):

@@ -5,8 +5,8 @@ from langchain_core.messages import (
     message_to_dict,
 )
 
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import (
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import (
     BlobStore,
     EventStore,
     EventType,

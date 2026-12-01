@@ -8,18 +8,18 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, message_to_dict
 
-from web_agent import _history_codec as codec_module
-from web_agent import _context_compression as compression_module
-from web_agent._context_compression import _ContextCompressor
-from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.storage.history import codec as codec_module
+from web_agent.context import compression as compression_module
+from web_agent.context.compression import _ContextCompressor
+from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.domain.history import _HistoryReference, _reference
-from web_agent._history_codec import _HistoryMessageCodec
-from web_agent.checkpoint import CheckpointStore
-from web_agent.event_store import EventType
-from web_agent.execution import resume_thread
-from web_agent.rag_references import is_rag_reference
-from web_agent.rag_runtime import RagPolicy, RagRuntime
-from web_agent.rollback_runtime import replacement_update
+from web_agent.storage.history.codec import _HistoryMessageCodec
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.events import EventType
+from web_agent.runtime.execution import resume_thread
+from web_agent.storage.history.knowledge_references import is_rag_reference
+from web_agent.rag.runtime import RagPolicy, RagRuntime
+from web_agent.runtime.rollback.runtime import replacement_update
 from web_agent.tests.test_context_compression import Model as SummaryModel, summary
 from web_agent.tests.test_rag_client import card
 from web_agent.tests.test_rag_graph import CONFIG, Model, call, factory

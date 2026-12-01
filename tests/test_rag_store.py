@@ -7,19 +7,19 @@ import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from web_agent.domain.history import _reference
-from web_agent._history_pages import render_page
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.graph_event_bridge import NodeOutputRecorder
-from web_agent.message_rebuilder import MessageRebuilder
-from web_agent.node_persistence import NodePersistence, fixed_next_node
-from web_agent.rag_client import RagQueryResult, RagSettings
-from web_agent.rag_store import RagKnowledgeStore
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.state import make_initial_state
-from web_agent.state_projector import StateProjector
+from web_agent.storage.history.pages import render_page
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.observability.graph_events import NodeOutputRecorder
+from web_agent.runtime.message_rebuilder import MessageRebuilder
+from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
+from web_agent.rag.client import RagQueryResult, RagSettings
+from web_agent.rag.store import RagKnowledgeStore
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.domain.state import make_initial_state
+from web_agent.runtime.state_projector import StateProjector
 from web_agent.tests.test_rag_client import card
 
 

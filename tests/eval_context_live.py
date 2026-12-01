@@ -14,23 +14,23 @@ from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
-from web_agent._context_compression import _ContextCompressor
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context import build_context
+from web_agent.context.compression import _ContextCompressor
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.context.builders import build_context
 from web_agent.shared.input_budget import estimate_input
-from web_agent.context_runtime import make_history_tool
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore
-from web_agent.execution import compile_from_entry
-from web_agent.graph_event_bridge import NodeOutputRecorder
-from web_agent.message_rebuilder import MessageRebuilder
+from web_agent.context.runtime import make_history_tool
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore
+from web_agent.runtime.execution import compile_from_entry
+from web_agent.observability.graph_events import NodeOutputRecorder
+from web_agent.runtime.message_rebuilder import MessageRebuilder
 from web_agent.model_calls import ApiBudget, ModelCallRecorder, call_records
-from web_agent.node_persistence import NodePersistence, fixed_next_node
-from web_agent.node_wrappers import wrap_runnable_node
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.state import State, make_initial_state
-from web_agent.state_projector import StateProjector
+from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
+from web_agent.runtime.node_wrappers import wrap_runnable_node
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.domain.state import State, make_initial_state
+from web_agent.runtime.state_projector import StateProjector
 
 
 THREAD = "4e1-live-20261106"

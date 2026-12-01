@@ -3,13 +3,13 @@ import json
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from web_agent._history_archive import _HistoryArchiveStore
+from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.domain.history import _HistoryReference
-from web_agent.checkpoint import CheckpointStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore
-from web_agent.state_projector import StateProjector
-from web_agent.structured_facts import collect_committed_facts, extract_verified_facts
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore
+from web_agent.runtime.state_projector import StateProjector
+from web_agent.runtime.facts import collect_committed_facts, extract_verified_facts
 
 
 THREAD = "import-fixture"

@@ -3,16 +3,16 @@ from langchain_core.messages import (
     message_to_dict,
 )
 
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import (
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import (
     BlobStore,
     EventStore,
     EventType,
 )
-from web_agent.graph_event_bridge import (
+from web_agent.observability.graph_events import (
     NodeOutputRecorder,
 )
-from web_agent.state import make_initial_state
+from web_agent.domain.state import make_initial_state
 
 
 def make_bridge(tmp_path):

@@ -8,13 +8,13 @@ from langchain_core.messages import (
 )
 from langgraph.graph.message import add_messages
 
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.message_rebuilder import MessageRebuilder
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.state import make_initial_state
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.message_rebuilder import MessageRebuilder
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.domain.state import make_initial_state
 
 
 def make_components(tmp_path):

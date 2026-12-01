@@ -2,8 +2,8 @@ import pytest
 
 from langchain_core.messages import HumanMessage
 
-from web_agent.state import make_initial_state
-from web_agent.state_projector import StateProjector
+from web_agent.domain.state import make_initial_state
+from web_agent.runtime.state_projector import StateProjector
 
 
 def make_state():

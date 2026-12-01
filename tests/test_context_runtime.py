@@ -9,23 +9,25 @@ from langgraph.graph.message import add_messages
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from web_agent.context import build_context
-from web_agent.context_runtime import ContextBoundary, ContextBudgetExceeded, ContextSettings, make_history_tool
+from web_agent.context.builders import build_context
+from web_agent.context.runtime import ContextBoundary, make_history_tool
+from web_agent.context.errors import ContextBudgetExceeded
+from web_agent.context.settings import ContextSettings
 from web_agent.shared.input_budget import estimate_input
-from web_agent._context_compression import _ContextCompressor
+from web_agent.context.compression import _ContextCompressor
 from web_agent.domain.history import _reference
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.execution import compile_from_entry, resume_thread
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.execution import compile_from_entry, resume_thread
 from web_agent.graph import build_graph
-from web_agent.graph_event_bridge import NodeOutputRecorder
-from web_agent.message_rebuilder import MessageRebuilder
-from web_agent.node_persistence import NodePersistence
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.state import State, make_initial_state
-from web_agent.state_projector import StateProjector
+from web_agent.observability.graph_events import NodeOutputRecorder
+from web_agent.runtime.message_rebuilder import MessageRebuilder
+from web_agent.runtime.node_persistence import NodePersistence
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.domain.state import State, make_initial_state
+from web_agent.runtime.state_projector import StateProjector
 
 
 CONFIG = {"configurable": {"thread_id": "t"}, "recursion_limit": 100}
@@ -360,7 +362,7 @@ def test_deepseek_rejects_unpaired_serialized_tool_group_before_transport(result
 
 
 def test_request_projection_cleans_legacy_fields_and_preserves_tool_result_order():
-    from web_agent.context import primary_request
+    from web_agent.context.builders import primary_request
     from web_agent.deepseek_chat import DeepSeekToolChat
 
     ids = ["fixture-first", "fixture-second"]
@@ -763,7 +765,7 @@ def test_resume_reuses_tool_result_recorded_before_checkpoint(tmp_path):
 
 
 def test_emergency_recent_tool_result_is_a_reference_and_original_is_readable(tmp_path):
-    from web_agent._history_archive import _HistoryArchiveStore
+    from web_agent.storage.history.archive import _HistoryArchiveStore
 
     events, persistence, loader = runtime(tmp_path)
     state = initial()

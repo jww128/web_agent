@@ -1,9 +1,9 @@
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict
 
-from web_agent._history_archive import _HistoryArchiveStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_store import BlobStore, EventStore, EventType
+from web_agent.storage.history.archive import _HistoryArchiveStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
 
 
 def runtime(tmp_path):

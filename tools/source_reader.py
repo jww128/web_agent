@@ -11,7 +11,7 @@ from langchain.tools import tool
 
 from web_agent.tools.compress import flag_in, request_failure
 from web_agent.shared.json_bounds import clip_text
-from web_agent.tools.result import tool_result
+from web_agent.domain.tool_results import tool_result
 
 urllib3.disable_warnings()
 

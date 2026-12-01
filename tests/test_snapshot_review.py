@@ -1,9 +1,9 @@
 import pytest
 
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.snapshot_review import snapshot_review_lines
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.snapshots.review import snapshot_review_lines
 
 
 THREAD = "fixture-task"

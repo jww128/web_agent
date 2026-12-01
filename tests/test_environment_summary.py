@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from web_agent.environment_summary import validate_environment_changes
+from web_agent.domain.environment import validate_environment_changes
 
 
 def sequence(ref, baseline=False):

@@ -1,7 +1,7 @@
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.state import make_initial_state
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.domain.state import make_initial_state
 
 
 def make_checkpoint_store(tmp_path):

@@ -4,14 +4,14 @@ from copy import deepcopy
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from web_agent.branch_summary import SUMMARY_SECTIONS, prepare_branch_summary
-from web_agent.candidate_context import build_candidate_context
-from web_agent.candidate_request import prepare_candidate_request
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.request_preflight import preflight_request
-from web_agent.rollback_console import show_rollback_progress
+from web_agent.runtime.rollback.summary import SUMMARY_SECTIONS, prepare_branch_summary
+from web_agent.runtime.rollback.candidate_context import build_candidate_context
+from web_agent.runtime.rollback.candidate_request import prepare_candidate_request
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.context.preflight import preflight_request
+from web_agent.observability.rollback_console import show_rollback_progress
 
 
 @pytest.fixture

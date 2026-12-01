@@ -3,7 +3,7 @@
 from langchain_core.messages import AIMessage, ToolMessage
 
 from web_agent.model_calls import normalize_usage
-from web_agent.tools.result import tool_failure_kind
+from web_agent.domain.tool_results import tool_failure_kind
 
 
 def show_model_usage(message: AIMessage) -> None:

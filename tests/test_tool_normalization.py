@@ -12,7 +12,7 @@ from urllib3.exceptions import ReadTimeoutError
 
 from web_agent.tools import code_exec, dirsearch_scan, http_request, port_scan, raw_http_request
 from web_agent.tools import source_reader, sqlmap_scan
-from web_agent.tools.result import RESULT_LIMIT
+from web_agent.domain.tool_results import RESULT_LIMIT
 
 
 def check(result, *, ok=True, kind=None):

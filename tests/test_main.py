@@ -12,16 +12,16 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, StateGraph
 
 from web_agent import main as cli
-from web_agent.checkpoint import CheckpointStore
-from web_agent.context_snapshot import ContextSnapshotStore
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore, EventType
-from web_agent.execution import compile_from_entry
-from web_agent.node_persistence import fixed_next_node
-from web_agent.node_wrappers import wrap_function_node
-from web_agent.recovery_view import RecoveryLoader
-from web_agent.message_rebuilder import MessageRebuilder
-from web_agent.state import State, make_initial_state
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.runtime.execution import compile_from_entry
+from web_agent.runtime.node_persistence import fixed_next_node
+from web_agent.runtime.node_wrappers import wrap_function_node
+from web_agent.runtime.recovery import RecoveryLoader
+from web_agent.runtime.message_rebuilder import MessageRebuilder
+from web_agent.domain.state import State, make_initial_state
 
 
 @pytest.fixture(autouse=True)
@@ -341,7 +341,7 @@ def run_python(source, *arguments):
 def test_module_entry_parses_before_initialization(arguments, expected_code):
     result = run_python("""
 import runpy
-from web_agent import event_store
+from web_agent.storage import events as event_store
 class ForbiddenStore:
     def __init__(self, *args, **kwargs):
         raise AssertionError('argument handling must not create storage')
@@ -376,10 +376,10 @@ from pathlib import Path
 from langchain_core.messages import AIMessage
 from langgraph.graph import END, StateGraph
 from web_agent import main as cli
-from web_agent.execution import compile_from_entry
-from web_agent.node_persistence import fixed_next_node
-from web_agent.node_wrappers import wrap_function_node
-from web_agent.state import State
+from web_agent.runtime.execution import compile_from_entry
+from web_agent.runtime.node_persistence import fixed_next_node
+from web_agent.runtime.node_wrappers import wrap_function_node
+from web_agent.domain.state import State
 cli.DEFAULT_RUNTIME_DIRECTORY = Path(sys.argv[1])
 def local_graph(*, persistence, entry_node):
     def finish(state):

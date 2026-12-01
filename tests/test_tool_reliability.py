@@ -6,11 +6,11 @@ from urllib.parse import quote
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
-from web_agent.event_recorder import EventRecorder
-from web_agent.event_store import BlobStore, EventStore
+from web_agent.observability.events import EventRecorder
+from web_agent.storage.events import BlobStore, EventStore
 from web_agent.graph import EXPLOIT_TIER, exploit_router
 from web_agent.tools import browser_tool
-from web_agent.tools.result import tool_failure_kind
+from web_agent.domain.tool_results import tool_failure_kind
 
 
 def test_failed_tool_message_encodings():

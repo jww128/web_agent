@@ -8,11 +8,11 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from web_agent import rag_client as module
-from web_agent.rag_client import (
+from web_agent.rag import client as module
+from web_agent.rag.client import (
     LIBRARY, RagClient, RagHttpResponse, RagSettings, UrllibRagTransport,
 )
-from web_agent.rag_query import build_rag_query
+from web_agent.rag.query import build_rag_query
 
 
 @pytest.fixture(autouse=True)

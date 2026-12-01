@@ -9,37 +9,39 @@ from langgraph.graph import END,StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
-from web_agent.state import RoundRecord, State
-from web_agent.structured_facts import collect_committed_facts
+from web_agent.domain.state import RoundRecord, State
+from web_agent.runtime.facts import collect_committed_facts
 from web_agent.tools.compress import FLAG_RE
 from web_agent.debug_utils import show_model_reply, show_model_usage, show_tool_results
-from web_agent.rollback_console import show_rollback_progress
-from web_agent.context import active_tool_call, build_context, primary_request
-from web_agent.event_store import EventType
+from web_agent.observability.rollback_console import show_rollback_progress
+from web_agent.context.builders import active_tool_call, build_context, primary_request
+from web_agent.storage.events import EventType
 from web_agent.shared.message_privacy import without_reasoning, without_unparsed_tool_calls
-from web_agent.context_runtime import ContextBoundary, ContextBudgetExceeded, ContextSettings, make_history_tool
+from web_agent.context.runtime import ContextBoundary, make_history_tool
+from web_agent.context.errors import ContextBudgetExceeded
+from web_agent.context.settings import ContextSettings
 from web_agent.shared.input_budget import count_for_window
-from web_agent.node_wrappers import wrap_function_node,wrap_runnable_node
-from web_agent.node_persistence import NodePersistence,fixed_next_node
-from web_agent.execution import compile_from_entry
+from web_agent.runtime.node_wrappers import wrap_function_node,wrap_runnable_node
+from web_agent.runtime.node_persistence import NodePersistence,fixed_next_node
+from web_agent.runtime.execution import compile_from_entry
 from web_agent.model_calls import ModelCallRecorder
 from web_agent.input_count import model_input_counter
-from web_agent.snapshot_review import (
+from web_agent.runtime.snapshots.review import (
     SNAPSHOT_REVIEW_EXTRA, SNAPSHOT_REVIEW_INSTRUCTION, record_snapshot_review,
 )
 from web_agent.tools.knowledge_tool import complete_legacy_knowledge_call
 from web_agent.tools.knowledge_tool import make_knowledge_tool
-from web_agent.rag_client import RagClient, RagSettings
-from web_agent.rag_runtime import RagPolicy, RagRuntime, displayed_keys, fit_candidate_messages
-from web_agent.rag_console import RagConsole
+from web_agent.rag.client import RagClient, RagSettings
+from web_agent.rag.runtime import RagPolicy, RagRuntime, displayed_keys, fit_candidate_messages
+from web_agent.observability.rag_console import RagConsole
 from web_agent.tools.result import compact_invocation_error
-from web_agent._context_compression import SUMMARY_EXTRA
-from web_agent._summary_batches import SummaryBatchError
-from web_agent._branch_summary_batches import BranchSummaryBatcher
-from web_agent.rollback_runtime import (
+from web_agent.context.compression import SUMMARY_EXTRA
+from web_agent.context.summary_batches import SummaryBatchError
+from web_agent.runtime.rollback.batches import BranchSummaryBatcher
+from web_agent.runtime.rollback.runtime import (
     prepare_rollback, replacement_update, settle_round, summary_input, summary_instruction,
 )
-from web_agent.fact_registry import configured_fact_fields
+from web_agent.domain.fact_fields import configured_fact_fields
 
 RECON_TIER=5
 EXPLOIT_TIER=3
