@@ -27,8 +27,8 @@ from web_agent.shared.message_groups import KEEP, _plan_message_partition
 from web_agent.context.builders import SUMMARY_FIELDS
 from web_agent.storage.events import EventRecord, EventStore
 from web_agent.domain.state import State
-from web_agent.model_calls import ModelCallRecorder
-from web_agent.input_count import model_input_counter
+from web_agent.models.gateway import ModelGateway
+from web_agent.models.input_count import model_input_counter
 from web_agent.rag.runtime import candidate_summary_message
 from web_agent.shared.message_privacy import without_reasoning
 from web_agent.context.summary_batches import (
@@ -134,7 +134,7 @@ class _ContextCompressor:
         self.model = model
         self.archives = _HistoryArchiveStore(events)
         self.codec = _HistoryMessageCodec(events)
-        self.recorder = recorder or ModelCallRecorder(events)
+        self.recorder = recorder or ModelGateway(events)
         self.budget = budget
         self.input_limit = input_limit
         self.output_limit = output_limit

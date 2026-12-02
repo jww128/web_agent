@@ -1,3 +1,5 @@
+from web_agent.app import bootstrap
+from web_agent.workflow.nodes import round_record
 """Offline observation intake and ordinary startup wiring with synthetic results."""
 
 import json
@@ -7,7 +9,8 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
-from web_agent import graph as workflow, main as cli
+from web_agent.workflow import graph as workflow
+from web_agent.app import cli as cli
 from web_agent.storage.events import EventType
 from web_agent.runtime.execution import resume_thread
 from web_agent.domain.fact_fields import DEFAULT_FACT_FIELDS, configured_fact_fields
@@ -167,7 +170,7 @@ def test_invalid_configuration_fails_before_loading_services(tmp_path, monkeypat
     def forbidden(settings):
         raise AssertionError("services must not be initialized")
 
-    monkeypatch.setattr(workflow, "_load_services", forbidden)
+    monkeypatch.setattr(bootstrap, "load_services", forbidden)
     with pytest.raises(ValueError, match="WEB_AGENT_FACT_FIELDS"):
         workflow.build_graph(persistence=persistence, settings=ContextSettings(1000000, 1000))
 
@@ -201,7 +204,7 @@ def sample_observation(url: str) -> str:
 def test_ordinary_startup_collects_repeats_and_rolls_back(tmp_path, monkeypatch, capsys, interrupt):
     import dotenv
 
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda: None)
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda **kwargs: None)
     monkeypatch.delenv("WEB_AGENT_FACT_FIELDS", raising=False)
     for key, value in {"CONTEXT_WINDOW": "1000000", "CONTEXT_OUTPUT_RESERVE": "1000",
                        "CONTEXT_TRIGGER_RATIO": "0.8", "SUMMARY_MAX_INPUT_TOKENS": "100000",
@@ -231,13 +234,13 @@ def test_ordinary_startup_collects_repeats_and_rolls_back(tmp_path, monkeypatch,
         if state["messages"][-1].content == "sample completed":
             tier = state["tier"] + 1
             return {"success": True, "tier": tier, "round_records": [
-                *state.get("round_records", []), workflow.round_record(state, tier=tier, outcome="success"),
+                *state.get("round_records", []), round_record(state, tier=tier, outcome="success"),
             ]}
         return original_verify(state)
 
     monkeypatch.setattr(workflow, "verify_node", verify)
     primary, secondary = Primary(replies), SummaryModel()
-    monkeypatch.setattr(workflow, "_load_services", lambda settings: SimpleNamespace(
+    monkeypatch.setattr(bootstrap, "load_services", lambda settings: SimpleNamespace(
         model=primary, summarizer=secondary, recon_tools=[sample_observation], exploit_tools=[],
     ))
 

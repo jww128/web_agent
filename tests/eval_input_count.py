@@ -15,8 +15,12 @@ from web_agent.context.builders import build_context
 from web_agent.shared.input_budget import count_for_window
 from web_agent.tools.packs.knowledge.history import make_history_tool
 from web_agent.storage.events import BlobStore, EventStore
-from web_agent.input_count import load_deepseek_counter, model_input_counter
-from web_agent.model_calls import ApiBudget, ModelCallRecorder, call_records, digest
+from web_agent.models.input_count import load_deepseek_counter
+from web_agent.models.input_count import model_input_counter
+from web_agent.models.budget import ApiBudget
+from web_agent.models.gateway import ModelGateway
+from web_agent.observability.model_calls import call_records
+from web_agent.observability.model_calls import digest
 from web_agent.tests.eval_context_live import DEFAULT_DIRECTORY, MODEL, THREAD, fixtures
 
 
@@ -127,7 +131,7 @@ def run_live(events, budget, directory):
     counter = model_input_counter(bound)
     if counter is None:
         raise RuntimeError("本地计数不可用，真实复测停止")
-    observer = ModelCallRecorder(events)
+    observer = ModelGateway(events)
     prior = json.loads((directory / "report.json").read_text(encoding="utf-8"))
     state = fixtures("count-" + uuid.uuid4().hex[:12])
     state["messages"] = state["messages"][:2] + state["messages"][-12:]

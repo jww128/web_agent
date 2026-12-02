@@ -2,7 +2,7 @@
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from web_agent.model_calls import normalize_usage
+from web_agent.observability.model_calls import normalize_usage
 from web_agent.domain.tool_results import tool_failure_kind
 
 

@@ -25,7 +25,9 @@ from web_agent.storage.events import BlobStore, EventStore
 from web_agent.runtime.execution import compile_from_entry
 from web_agent.observability.graph_events import NodeOutputRecorder
 from web_agent.runtime.message_rebuilder import MessageRebuilder
-from web_agent.model_calls import ApiBudget, ModelCallRecorder, call_records
+from web_agent.models.budget import ApiBudget
+from web_agent.models.gateway import ModelGateway
+from web_agent.observability.model_calls import call_records
 from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
 from web_agent.runtime.node_wrappers import wrap_runnable_node
 from web_agent.runtime.recovery import RecoveryLoader
@@ -112,7 +114,7 @@ def run(directory=DEFAULT_DIRECTORY, *, resume=False):
     directory.mkdir(parents=True, exist_ok=True)
     events = EventStore(directory / "events.sqlite3", BlobStore(directory / "blobs"))
     budget = ApiBudget(events, THREAD, limit_cny="9", max_calls=30)
-    observer = ModelCallRecorder(events)
+    observer = ModelGateway(events)
     key = dotenv_values(Path(__file__).resolve().parents[2] / ".env").get("DEEPSEEK_API_KEY")
     if not key:
         raise ValueError("缺少 DEEPSEEK_API_KEY")

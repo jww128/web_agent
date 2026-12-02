@@ -11,7 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, StateGraph
 
-from web_agent import main as cli
+from web_agent.app import cli as cli
 from web_agent.storage.checkpoint import CheckpointStore
 from web_agent.storage.context_snapshot import ContextSnapshotStore
 from web_agent.observability.events import EventRecorder
@@ -30,7 +30,7 @@ def prevent_external_initialization(monkeypatch):
     original_import = builtins.__import__
 
     def guarded_import(name, *args, **kwargs):
-        if name == "web_agent.graph":
+        if name == "web_agent.workflow.graph":
             raise AssertionError("business graph must not initialize in this test")
         return original_import(name, *args, **kwargs)
 
@@ -273,7 +273,7 @@ def test_unknown_node_is_rejected_before_business_import(tmp_path, capsys):
 
 def test_entry_names_match_registered_workflow():
     # 解析声明而不导入业务图，检查启动前置校验不会遗漏实际节点。
-    source = Path(cli.__file__).with_name("graph.py").read_text(encoding="utf-8")
+    source = (Path(cli.__file__).parents[1] / "workflow" / "graph.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     function = next(
         node for node in tree.body
@@ -318,7 +318,7 @@ _IMPORT_GUARD = """
 import sys
 class Guard:
     def find_spec(self, fullname, path=None, target=None):
-        if fullname == 'web_agent.graph':
+        if fullname == 'web_agent.workflow.graph':
             raise AssertionError('unexpected business graph initialization')
 sys.meta_path.insert(0, Guard())
 """
@@ -359,7 +359,7 @@ runpy.run_module('web_agent.main', run_name='__main__')
 def test_new_resume_and_finished_paths_across_processes(tmp_path):
     first = run_python("""
 from pathlib import Path
-from web_agent import main as cli
+from web_agent.app import cli
 cli.DEFAULT_RUNTIME_DIRECTORY = Path(sys.argv[1])
 def stopped(**kwargs):
     raise RuntimeError('stop before first node')
@@ -375,7 +375,7 @@ raise SystemExit(cli.main(sys.argv[2:]))
 from pathlib import Path
 from langchain_core.messages import AIMessage
 from langgraph.graph import END, StateGraph
-from web_agent import main as cli
+from web_agent.app import cli
 from web_agent.runtime.execution import compile_from_entry
 from web_agent.runtime.node_persistence import fixed_next_node
 from web_agent.runtime.node_wrappers import wrap_function_node
@@ -413,7 +413,7 @@ raise SystemExit(cli.main(sys.argv[2:]))
 
     third = run_python("""
 from pathlib import Path
-from web_agent import main as cli
+from web_agent.app import cli
 cli.DEFAULT_RUNTIME_DIRECTORY = Path(sys.argv[1])
 def forbidden(**kwargs):
     raise AssertionError('finished task must not build a graph')

@@ -1,3 +1,4 @@
+from web_agent.app import bootstrap
 import json
 from copy import deepcopy
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from web_agent.storage.context_snapshot import ContextSnapshotStore
 from web_agent.observability.events import EventRecorder
 from web_agent.storage.events import BlobStore, EventStore, EventType
 from web_agent.runtime.execution import compile_from_entry, resume_thread
-from web_agent.graph import build_graph
+from web_agent.workflow.graph import build_graph
 from web_agent.observability.graph_events import NodeOutputRecorder
 from web_agent.runtime.message_rebuilder import MessageRebuilder
 from web_agent.runtime.node_persistence import NodePersistence
@@ -174,7 +175,7 @@ def test_counter_error_uses_original_protection(tmp_path):
 
 def test_counter_reads_bound_sdk_tools_and_thinking_options(tmp_path, monkeypatch):
     from langchain_deepseek import ChatDeepSeek
-    from web_agent import input_count
+    from web_agent.models import input_count as input_count
 
     events, _, _ = runtime(tmp_path)
     recorded = []
@@ -194,8 +195,8 @@ def test_counter_reads_bound_sdk_tools_and_thinking_options(tmp_path, monkeypatc
 
 def test_resumed_deepseek_request_uses_evidence_and_counts_same_messages(tmp_path, monkeypatch):
     import httpx
-    from web_agent import input_count
-    from web_agent.deepseek_chat import DeepSeekToolChat
+    from web_agent.models import input_count as input_count
+    from web_agent.models.providers.deepseek import DeepSeekToolChat
 
     _, persistence, _ = runtime(tmp_path)
     state = make_initial_state(target="local", goal="task", messages=[
@@ -258,7 +259,7 @@ def test_resumed_deepseek_request_uses_evidence_and_counts_same_messages(tmp_pat
 
 
 def test_deepseek_reasoning_replay_is_limited_to_thinking_with_tools(tmp_path):
-    from web_agent.deepseek_chat import DeepSeekToolChat
+    from web_agent.models.providers.deepseek import DeepSeekToolChat
 
     events, _, _ = runtime(tmp_path)
     model = DeepSeekToolChat(model="deepseek-v4-flash", api_key="offline-placeholder")
@@ -272,8 +273,8 @@ def test_deepseek_reasoning_replay_is_limited_to_thinking_with_tools(tmp_path):
 @pytest.mark.parametrize(("finish_reason", "valid_count"), [("length", 1), ("tool_calls", 2), ("length", 0)])
 def test_model_rejects_unparseable_tool_calls_without_resending_them(tmp_path, finish_reason, valid_count):
     import httpx
-    from web_agent.deepseek_chat import DeepSeekToolChat
-    from web_agent.model_calls import call_records
+    from web_agent.models.providers.deepseek import DeepSeekToolChat
+    from web_agent.observability.model_calls import call_records
 
     events, persistence, loader = runtime(tmp_path)
     executed = []
@@ -342,7 +343,7 @@ def test_model_rejects_unparseable_tool_calls_without_resending_them(tmp_path, f
 ])
 def test_deepseek_rejects_unpaired_serialized_tool_group_before_transport(result_ids):
     import httpx
-    from web_agent.deepseek_chat import DeepSeekToolChat
+    from web_agent.models.providers.deepseek import DeepSeekToolChat
 
     def unexpected_request(request):
         pytest.fail("an unpaired group reached the transport")
@@ -364,7 +365,7 @@ def test_deepseek_rejects_unpaired_serialized_tool_group_before_transport(result
 
 def test_request_projection_cleans_legacy_fields_and_preserves_tool_result_order():
     from web_agent.context.builders import primary_request
-    from web_agent.deepseek_chat import DeepSeekToolChat
+    from web_agent.models.providers.deepseek import DeepSeekToolChat
 
     ids = ["fixture-first", "fixture-second"]
     assistant = AIMessage(id="fixture-reply", content="").model_copy(update={
@@ -654,8 +655,8 @@ def test_history_tool_uses_config_and_persists_reference_only(tmp_path):
 
 
 def test_legacy_knowledge_call_returns_empty_without_advertising_or_injecting(tmp_path):
-    from web_agent.graph import analyze_context
-    from web_agent.main import SYSTEM_PROMPT
+    from web_agent.workflow.profiles import analyze_context
+    from web_agent.workflow.initial import SYSTEM_PROMPT
 
     _, persistence, loader = runtime(tmp_path)
     state = initial()
@@ -1057,7 +1058,7 @@ def test_terminal_resume_reenters_snapshot_without_extra_model_calls(
 
 
 def test_registered_facts_reach_round_snapshot_after_resume(tmp_path, monkeypatch, capsys):
-    from web_agent import main as cli
+    from web_agent.app import cli as cli
 
     events, persistence, loader = runtime(tmp_path)
     state = initial()
@@ -1133,7 +1134,7 @@ def test_registered_facts_reach_round_snapshot_after_resume(tmp_path, monkeypatc
 
 
 def test_console_prints_live_titles_official_replies_and_committed_tool_status(tmp_path, monkeypatch, capsys):
-    from web_agent import main as cli
+    from web_agent.app import cli as cli
 
     @tool
     def local_fixture(value: str) -> str:
@@ -1268,23 +1269,23 @@ def test_large_history_uses_a_bounded_page_and_reaches_next_primary_call(tmp_pat
 
 
 def test_missing_configuration_rejected_before_default_services_initialize(tmp_path, monkeypatch):
-    from web_agent import graph as workflow
-    from web_agent import main as cli
+    from web_agent.workflow import graph as workflow
+    from web_agent.app import cli as cli
     _, persistence, _ = runtime(tmp_path)
     monkeypatch.delenv("CONTEXT_WINDOW", raising=False)
     monkeypatch.delenv("CONTEXT_OUTPUT_RESERVE", raising=False)
     def forbidden(*args, **kwargs):
         raise AssertionError("must not initialize services")
-    monkeypatch.setattr(workflow, "_load_services", forbidden)
+    monkeypatch.setattr(bootstrap, "load_services", forbidden)
     # 禁止读取本机 dotenv 值，使缺失配置分支可重复验证。
     import dotenv
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda: None)
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda **kwargs: None)
     with pytest.raises(ValueError, match="CONTEXT_WINDOW"):
         cli._build_graph(persistence=persistence, entry_node="recon")
 
 
 def test_cli_reports_budget_stop_after_snapshot_saved(tmp_path, monkeypatch, capsys):
-    from web_agent import main as cli
+    from web_agent.app import cli as cli
     def factory(*, persistence, entry_node):
         graph = build_graph(
             persistence=persistence, entry_node=entry_node,

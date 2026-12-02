@@ -9,7 +9,10 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from web_agent.storage.context_snapshot import ContextSnapshotStore
 from web_agent.domain.history import _HistoryReference, _reference
 from web_agent.storage.events import BlobStore, EventStore, EventType
-from web_agent.model_calls import ApiBudget, ApiBudgetExceeded, ModelCallRecorder, call_records
+from web_agent.models.budget import ApiBudget
+from web_agent.models.budget import ApiBudgetExceeded
+from web_agent.models.gateway import ModelGateway
+from web_agent.observability.model_calls import call_records
 from web_agent.shared.input_budget import count_for_window, estimate_input
 from web_agent.shared.json_bounds import bounded_rows, clip_text, json_bytes
 from web_agent.tests.support.dependency_graph import cycles, dependency_graph, production_sources
@@ -108,9 +111,9 @@ def test_model_recorder_retains_request_filtering_and_exception_contract(tmp_pat
     kwargs = dict(call=invoke, messages=messages, thread_id="fixture", role="primary", stage="fixture", epoch=0)
     if failure:
         with pytest.raises(failure):
-            ModelCallRecorder(events).invoke(**kwargs)
+            ModelGateway(events).invoke(**kwargs)
     else:
-        assert ModelCallRecorder(events).invoke(**kwargs) is response
+        assert ModelGateway(events).invoke(**kwargs) is response
     row, = call_records(events, "fixture")
     assert row["estimated_input"] == estimate_input(messages)
     assert row["result"]["status"] == ("cancelled" if failure is KeyboardInterrupt else "failed" if failure else "succeeded")
@@ -131,14 +134,14 @@ def test_unpublished_model_result_remains_unknown_and_retains_budget_after_reope
 
     monkeypatch.setattr(events, "append", fail_finish)
     with pytest.raises(OSError):
-        ModelCallRecorder(events).invoke(call=lambda: AIMessage(content="fixture response"),
+        ModelGateway(events).invoke(call=lambda: AIMessage(content="fixture response"),
             messages=[HumanMessage(content="fixture request")], thread_id="fixture", role="primary",
             stage="fixture", epoch=0, model_name="deepseek-flash", max_output=100,
             budget=ApiBudget(events, "fixture", max_calls=1))
     reopened = EventStore(tmp_path / "events.sqlite3", BlobStore(tmp_path / "blobs"))
     assert call_records(reopened, "fixture")[0]["result"] is None
     with pytest.raises(ApiBudgetExceeded):
-        ModelCallRecorder(reopened).invoke(call=lambda: pytest.fail("unknown result was replayed"),
+        ModelGateway(reopened).invoke(call=lambda: pytest.fail("unknown result was replayed"),
             messages=[HumanMessage(content="fixture request")], thread_id="fixture", role="primary",
             stage="fixture", epoch=0, model_name="deepseek-flash", max_output=100,
             budget=ApiBudget(reopened, "fixture", max_calls=1))

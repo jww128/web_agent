@@ -1,0 +1,359 @@
+{
+  "baseline_commit": "1ea06dc",
+  "functions": [
+    {
+      "source": "graph.py",
+      "target": "workflow/profiles.py",
+      "name": "model_node_title",
+      "sha256": "6ff409bc726127d1855c68a2552f5ed023c4e400ae8222e636e7f365e4231bbf"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/policy.py",
+      "name": "_search_flag",
+      "sha256": "133e18089e149cefacf6a0d07e5f986d46441dd45d5af354827c1124d3dd72b0"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/policy.py",
+      "name": "_last_model_requested_tools",
+      "sha256": "b5ff5f6ef016af02d12d4b00deaf7a97823803d8f37bdb402ed7c574e296b4df"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "recon_node",
+      "sha256": "a30773cc26237bda71cbeb29b3fed5fd55534a7bfacc4d9653788eff5e2372db"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/routes.py",
+      "name": "recon_router",
+      "sha256": "8c201e44388c8a4ca1bb6bc4372a367a1c6ce490ce6a13ae2351410f1178070e"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/policy.py",
+      "name": "analysis_has_tools",
+      "sha256": "5c1d10b3e2c3829920520428ea03aee97761e72961647083b94819b2d375cd74"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/policy.py",
+      "name": "analysis_history_remaining",
+      "sha256": "0eb8f1515b8294901a2d7dc8eb4e71dfc99f5e6b58443406f70008be05ea4356"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/profiles.py",
+      "name": "analyze_context",
+      "sha256": "b101c4a2a3931977a00e8182724f99bb8b6c5a58e971d3529682ea567ab2db7a"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "analyze_node",
+      "sha256": "2d217b66c5de80a1e2d11c2effaaabb1a030d7fd11b0fc4cefca608353edf2ab"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "exploit_node",
+      "sha256": "4877f152e42adc1112c3e3ba6001f502c90829f96845049f558b1dcff865c44c"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/routes.py",
+      "name": "exploit_router",
+      "sha256": "0f30b4233aab66ba0f33600829bb260cfec024d428aa70a436f4521110d96e3b"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "verify_node",
+      "sha256": "bfb9dc24af7e3c21b432a5a85ce5abf0311667015d8eb2085e4a63ce42d78c42"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/routes.py",
+      "name": "loop_router",
+      "sha256": "3e78fbe99a14bf54ec8cc557c25dbb1ad36f5335c560ed6bd773b54a365e40b9"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "round_record",
+      "sha256": "8430a953736fd9aa7cb1fa6758eb850d54424f9e3f6defbd01df8c1ce67477f3"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "retry_node",
+      "sha256": "66dbbfc060e1f70061245d4c94ae369eee2905bef5b869c9f2df4ebe93dd0f7e"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/routes.py",
+      "name": "snapshot_checkpoint_next",
+      "sha256": "c1010f9e65cd9d141f096af9b4ffb4deb91010f7b0db4bb1b15ddec8607ea023"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/policy.py",
+      "name": "history_calls_allowed",
+      "sha256": "0606158f772ccc69cb6e0092ce4acb2581e118d2c6d1a993f9b5f9cbbdd618bb"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/profiles.py",
+      "name": "rag_analysis_context",
+      "sha256": "309d111c3653cec1703d27c14d28a003300dfc8805b2546f4e8485291c9c6ef1"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/profiles.py",
+      "name": "request_for",
+      "sha256": "0ce76586ca96581f3512d5a6e7d79ee433c9eb5abea3079cc73cc38b2b5eb035"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/profiles.py",
+      "name": "analysis_profile",
+      "sha256": "c967105cad7eee19040fe07c0bbf0c7f881c9ea660613d0791f75281df7fcd7d"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/knowledge_nodes.py",
+      "name": "context_analyze",
+      "sha256": "9dab0411e6518e609529efaae39c5e493088458bdba5a1b3c0bf7225d2b4da66"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/routes.py",
+      "name": "analysis_next",
+      "sha256": "7404591a5d3dbd1010c36089462bb67b2e63f5caae19c39ca03bfe04580ceba4"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/knowledge_nodes.py",
+      "name": "analyze_tool",
+      "sha256": "74243ad8e06d3e464e026fc2dab0f1d3295aa59316ec9ca14855a356ef9b8728"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/routes.py",
+      "name": "next_recon",
+      "sha256": "7f210275a7f56920cd586bb9f2fb088798f408518fe438dacce44eb6ae9ddd73"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/routes.py",
+      "name": "next_exploit",
+      "sha256": "e3a803b19bff91851f84c7894406d81e862d0e3642d1f0c153d97fa78445e2ee"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "model_node",
+      "sha256": "8c0eebb2014dd9fcaedd1a9857011c21a45143a45dc8f29ef3f4641ae4cc7c94"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/nodes.py",
+      "name": "display_tool_node",
+      "sha256": "3a8277fd58d43b0f1fa6e91f1bcc7e948b9b31b473d869e04cc9d57ace7e5004"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/progress_nodes.py",
+      "name": "record_verify",
+      "sha256": "4802a4b216f09c6e05a512a52ce0b03aa8d42126d521c1c457de49927de65607"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/progress_nodes.py",
+      "name": "snapshot_node",
+      "sha256": "b50847401a03460c6faab58b17cdfdfe026cd064df44a548d3d5406b898c29bd"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/knowledge_nodes.py",
+      "name": "rag_prepare",
+      "sha256": "eea6c7ed07acefa66e6a8c311c6a22c3ef38330f897c52b27973b1ee01e8a47c"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/knowledge_nodes.py",
+      "name": "rag_select",
+      "sha256": "b0cf3f85b615dea0df9613e496fec67e13202744c0a5c0854428a8f88a2da346"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/knowledge_nodes.py",
+      "name": "rag_material",
+      "sha256": "9e3421c1c2974865f7101ecd2399e0e2679f2ea42f090d7bad662a40747f7333"
+    },
+    {
+      "source": "graph.py",
+      "target": "workflow/rollback_nodes.py",
+      "name": "rollback_prepare",
+      "sha256": "d3ce59cb83b884390891cc70e54f3095e00f0f7add847c5a19819ed34a605d33"
+    },
+    {
+      "source": "main.py",
+      "target": "app/cli.py",
+      "name": "_non_empty",
+      "sha256": "eb1626022095aa6e98cc13648ec29af06bbfd9e7729fa78b5b88a3475eae7aa6"
+    },
+    {
+      "source": "main.py",
+      "target": "app/cli.py",
+      "name": "_make_parser",
+      "sha256": "daaf40e61b1989445b9ea51751e2f9745dd2e78107ce4addcbb8c27452cc6dcc"
+    },
+    {
+      "source": "main.py",
+      "target": "app/cli.py",
+      "name": "main",
+      "sha256": "bcf37fa85b36b7bdebc35f577cc0dfb1545a39420bb6de05ab76be8b4dc9ff16"
+    },
+    {
+      "source": "main.py",
+      "target": "workflow/initial.py",
+      "name": "_make_initial_state",
+      "sha256": "90047d07574f236b667984857fe9001935db838a4eeffbf2364323cdbdd44b6d"
+    },
+    {
+      "source": "deepseek_chat.py",
+      "target": "models/providers/deepseek.py",
+      "name": "DeepSeekToolChat",
+      "sha256": "2e864f505b31700064f54ad0b2ee7a72c734475936b6e37c848ea1ebf82c6777"
+    },
+    {
+      "source": "input_count.py",
+      "target": "models/input_count.py",
+      "name": "_verified_file",
+      "sha256": "f9a5f68890120f5ec78c912a2579f32bba2fb59331918815b4100dfb16af4a9d"
+    },
+    {
+      "source": "input_count.py",
+      "target": "models/input_count.py",
+      "name": "load_deepseek_counter",
+      "sha256": "9b10764e0e00a3e0d644bdafb3b5ab00b1b49ba3f1700f6eead1e24bd5f1d413"
+    },
+    {
+      "source": "input_count.py",
+      "target": "models/input_count.py",
+      "name": "model_input_counter",
+      "sha256": "f4f28f74538debb70b880c3e37c73f128983d97e6c8ba7a2cd5583bc01b3fbe2"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "models/budget.py",
+      "name": "ApiBudgetExceeded",
+      "sha256": "b7882093f832460a951135a158e16b454c41d405f3361c913e9717f3b87fedad"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "models/budget.py",
+      "name": "FlashPeakPrices",
+      "sha256": "b60388e4ac4329ac92e4e06603f9a26ba15fd833dd11754a774821533bc2b7b9"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "models/budget.py",
+      "name": "ApiBudget",
+      "sha256": "76338593d1de6d7cba8950d7ce42fece1bc0ef91b9d4acec031213a755c0d7d0"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "observability/model_calls.py",
+      "name": "encode",
+      "sha256": "5011d87c11ce1e5e4c8f8e13159a01005bdbac121521dcf76a3cf8ca4a78d03a"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "observability/model_calls.py",
+      "name": "digest",
+      "sha256": "3ca4bf0814131837c7a303fb2546a9ed0e2289e8dc03b843194e24d7bed40d9b"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "observability/model_calls.py",
+      "name": "_number",
+      "sha256": "9e20f129ab497580c6fc5070d690b086408ea44e3a11c52964df1272c373abef"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "observability/model_calls.py",
+      "name": "normalize_usage",
+      "sha256": "66507f77da223344817b910ea94a98f1141ee80e127f5d767ae1746040b8a328"
+    },
+    {
+      "source": "model_calls.py",
+      "target": "observability/model_calls.py",
+      "name": "call_records",
+      "sha256": "27cf316302da7816ef9a488a5a250539eec235cec0b6a11d2376e9b75d10de12"
+    },
+    {
+      "source": "debug_utils.py",
+      "target": "observability/console.py",
+      "name": "show_model_usage",
+      "sha256": "826b1441463079bd9a6bdde144b49ab62592a542e7874e262b21d937d1f342cb"
+    },
+    {
+      "source": "debug_utils.py",
+      "target": "observability/console.py",
+      "name": "show_model_reply",
+      "sha256": "89154fad1ea3c2d64d38c01a203ac8a5c255e78a4b2ac325c11823174f70bbd9"
+    },
+    {
+      "source": "debug_utils.py",
+      "target": "observability/console.py",
+      "name": "show_tool_results",
+      "sha256": "52b088035bb346a6cf61bde3b87c8d27878e4e1b0bfeff65bc6084677cdd94e4"
+    }
+  ],
+  "constants": [
+    {
+      "target": "workflow/initial.py",
+      "name": "SYSTEM_PROMPT",
+      "sha256": "cc5d13df61dfc728a755247b6b1d0396f568859f9c7133ca9d8e217769164c3f"
+    },
+    {
+      "target": "workflow/entrypoints.py",
+      "name": "_ENTRY_NODES",
+      "sha256": "6ef7aa1250331b60db27d06eae2475ced256eeab2a577d78dbee15e07bff68a6"
+    },
+    {
+      "target": "workflow/policy.py",
+      "name": "RECON_TIER",
+      "sha256": "ab9fbac9a64c131185490529d67c8b95c48989b828c2aef77dd9bde85427821c"
+    },
+    {
+      "target": "workflow/policy.py",
+      "name": "EXPLOIT_TIER",
+      "sha256": "0655f5741cf462660ae9be49915da7848c72b7c4906bd6461af171ecd9ba9608"
+    },
+    {
+      "target": "workflow/policy.py",
+      "name": "MAX_TIER",
+      "sha256": "ea6a32b87e5ee9c7681271d9ea7abef79dfe70d665d59212ed2cde73b02f09cd"
+    },
+    {
+      "target": "workflow/policy.py",
+      "name": "MIN_ANALYSIS_ROUNDS",
+      "sha256": "f329087a6e81c99d137ad040ba2c0fe033f98296c4302df62d448d107be4d422"
+    },
+    {
+      "target": "workflow/policy.py",
+      "name": "MAX_ANALYSIS_ROUNDS",
+      "sha256": "189117995d669744c4ac41883e9b590dd30d92714f7e5074b749a9a17c5f2cb9"
+    },
+    {
+      "target": "workflow/policy.py",
+      "name": "ANALYSIS_HISTORY_LIMIT",
+      "sha256": "ca4bd2086d49567243e1f95d38b4796fa449db67c290e6b4a255498a66ca1396"
+    }
+  ]
+}

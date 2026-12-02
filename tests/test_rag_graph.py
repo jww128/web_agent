@@ -8,7 +8,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
-from web_agent import graph as workflow
+from web_agent.workflow import graph as workflow
 from web_agent.context.compression import _ContextCompressor
 from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.context.settings import ContextSettings

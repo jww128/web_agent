@@ -8,7 +8,8 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from web_agent.observability.events import EventRecorder
 from web_agent.storage.events import BlobStore, EventStore
-from web_agent.graph import EXPLOIT_TIER, exploit_router
+from web_agent.workflow.policy import EXPLOIT_TIER
+from web_agent.workflow.routes import exploit_router
 from web_agent.tools.packs.browser import tools as browser_tool
 from web_agent.domain.tool_results import tool_failure_kind
 

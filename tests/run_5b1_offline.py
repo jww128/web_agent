@@ -80,11 +80,15 @@ def main(*, stage="5B-1", additional_files=(), contract_files=("test_foundation_
 
     import dotenv
     dotenv.load_dotenv = forbidden
-    from web_agent import input_count
+    from web_agent.models import input_count as input_count
     input_count.load_deepseek_counter = forbidden
-    from web_agent import graph
-    graph._load_services = forbidden
-    assert Path(graph.__file__).resolve().parent == ROOT, "wrong worktree imported"
+    from web_agent.app import bootstrap
+    from web_agent.workflow import graph as graph
+    bootstrap.load_services = forbidden
+    # Production bootstrap must not discover credential files during these tests.
+    from types import SimpleNamespace
+    bootstrap.DEFAULT_PATHS = SimpleNamespace(find_environment_file=lambda: "")
+    assert Path(graph.__file__).resolve().parent == ROOT / "workflow", "wrong worktree imported"
 
     import pytest
     files = list(BASELINE_FILES)

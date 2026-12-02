@@ -353,11 +353,12 @@ def test_pending_rollback_policy_change_is_rejected_before_any_model_call(tmp_pa
 
 
 def test_legacy_ready_summary_and_candidate_survive_upgrade_without_model_replay(tmp_path, monkeypatch):
-    original = loop.workflow.BranchSummaryBatcher
-    monkeypatch.setattr(loop.workflow, "BranchSummaryBatcher", lambda **kwargs: None)
+    from web_agent.workflow import rollback_nodes
+    original = rollback_nodes.BranchSummaryBatcher
+    monkeypatch.setattr(rollback_nodes, "BranchSummaryBatcher", lambda **kwargs: None)
     _, persistence, loader, secondary, primary, settings = loop.start_loop(tmp_path, monkeypatch, interrupt_commit="prepared")
     assert secondary.calls == 1
-    monkeypatch.setattr(loop.workflow, "BranchSummaryBatcher", original)
+    monkeypatch.setattr(rollback_nodes, "BranchSummaryBatcher", original)
     from web_agent.runtime.execution import resume_thread
     def build(entry):
         return loop.workflow.build_graph(persistence=persistence, entry_node=entry, settings=settings,

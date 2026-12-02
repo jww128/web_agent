@@ -5,7 +5,8 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
-from web_agent import graph as workflow
+from web_agent.workflow import graph as workflow
+from web_agent.workflow.nodes import round_record
 from web_agent.runtime.rollback.summary import SUMMARY_SECTIONS
 from web_agent.context.settings import ContextSettings
 from web_agent.tools.packs.knowledge.history import make_history_tool
@@ -63,7 +64,7 @@ def start_loop(tmp_path, monkeypatch, *, failure=None, interrupt_commit=False):
         if state["messages"][-1].content == "fixture completed":
             tier = state["tier"] + 1
             return {"success": True, "tier": tier, "round_records": [
-                *state.get("round_records", []), workflow.round_record(state, tier=tier, outcome="success"),
+                *state.get("round_records", []), round_record(state, tier=tier, outcome="success"),
             ]}
         return original_verify(state)
 

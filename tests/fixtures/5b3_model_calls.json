@@ -1,0 +1,65 @@
+{
+  "baseline_commit": "1ea06dc",
+  "synthetic": true,
+  "expected": {
+    "records": [
+      {
+        "event_type": "model_call_started",
+        "payload": {
+          "budget": {
+            "limit_cny": "9",
+            "pricing": "deepseek-flash-peak-cny-2026-11-06",
+            "reserved_cny": "0.001652"
+          },
+          "call_id": "CALL_ID",
+          "epoch": 2,
+          "estimated_input": 7,
+          "fixed_prefix_hash": "557230709682a2a09cd7f04396177409cd8735e312e87496ad84ae2d9e121b7b",
+          "input_count_method": "provided",
+          "max_output": 64,
+          "model_requested": "deepseek-flash",
+          "reasoning_redacted": true,
+          "request_hash": "1d338c478b5b2c210529d203a0bade58e906625da0e419aa98f2b5d559b08c26",
+          "request_ref": "sha256:30b0a2360191547bc5167cf5f4fe083efa1a99ea3899891c2e99794e33b2eb72",
+          "role": "primary",
+          "schema_version": 1,
+          "stable_prefix_hash": "557230709682a2a09cd7f04396177409cd8735e312e87496ad84ae2d9e121b7b",
+          "stage": "fixture",
+          "summary_ref": null,
+          "tools_hash": "272af98d96d177b59aa1933e6db03bc584015a75d62440e39d48d05c0e96e844"
+        }
+      },
+      {
+        "event_type": "model_call_finished",
+        "payload": {
+          "call_id": "CALL_ID",
+          "charged_upper_cny": "0.0000702",
+          "elapsed_ms": 0,
+          "estimate_to_actual_ratio": 0.35,
+          "finish_reason": "stop",
+          "input_estimate_error": -13,
+          "model_returned": "fixture-model",
+          "response_ref": "sha256:ad58983f1135f8ffe9d18e459487a6f30279513b8d5157c9d5769872b7ddb788",
+          "schema_version": 1,
+          "started_event_id": "STARTED_EVENT_ID",
+          "status": "succeeded",
+          "usage": {
+            "cache_creation": null,
+            "cache_hit_rate": 0.25,
+            "cache_read": 5,
+            "input_tokens": 20,
+            "output_tokens": 5,
+            "reasoning_tokens": null
+          }
+        }
+      }
+    ],
+    "blobs": {
+      "sha256:30b0a2360191547bc5167cf5f4fe083efa1a99ea3899891c2e99794e33b2eb72": "{\"extra\":{\"synthetic_option\":true},\"message_refs\":[\"sha256:1c25be0c6f71e9a3716d61b943b3ad47e53146ca0d2e3d2b1069f366dd0b6ed3\",\"sha256:3a25d7ca754452c6ad526dc89c180caf65534abe572338768b292e423a963442\",\"sha256:436fccd63c8587d6f6f2e56afd453a263383a27765575c2a4bca99e8fb72dfec\"],\"tools\":[{\"function\":{\"description\":\"Return a synthetic count.\",\"name\":\"fixture_count\",\"parameters\":{\"properties\":{\"value\":{\"type\":\"integer\"}},\"required\":[\"value\"],\"type\":\"object\"}},\"type\":\"function\"}]}",
+      "sha256:1c25be0c6f71e9a3716d61b943b3ad47e53146ca0d2e3d2b1069f366dd0b6ed3": "{\"data\":{\"additional_kwargs\":{},\"content\":\"SYNTHETIC_SYSTEM\",\"id\":\"fixture-system\",\"name\":null,\"response_metadata\":{},\"type\":\"system\"},\"type\":\"system\"}",
+      "sha256:3a25d7ca754452c6ad526dc89c180caf65534abe572338768b292e423a963442": "{\"data\":{\"additional_kwargs\":{},\"content\":\"SYNTHETIC_INPUT\",\"id\":\"fixture-user\",\"name\":null,\"response_metadata\":{},\"type\":\"human\"},\"type\":\"human\"}",
+      "sha256:436fccd63c8587d6f6f2e56afd453a263383a27765575c2a4bca99e8fb72dfec": "{\"data\":{\"additional_kwargs\":{},\"content\":\"SYNTHETIC_PRIOR\",\"id\":\"fixture-prior\",\"invalid_tool_calls\":[],\"name\":null,\"response_metadata\":{},\"tool_calls\":[],\"type\":\"ai\",\"usage_metadata\":null},\"type\":\"ai\"}",
+      "sha256:ad58983f1135f8ffe9d18e459487a6f30279513b8d5157c9d5769872b7ddb788": "{\"data\":{\"additional_kwargs\":{},\"content\":\"SYNTHETIC_RESPONSE\",\"id\":\"fixture-response\",\"invalid_tool_calls\":[],\"name\":null,\"response_metadata\":{\"finish_reason\":\"stop\",\"model_name\":\"fixture-model\"},\"tool_calls\":[],\"type\":\"ai\",\"usage_metadata\":{\"input_token_details\":{\"cache_read\":5},\"input_tokens\":20,\"output_tokens\":5,\"total_tokens\":25}},\"type\":\"ai\"}"
+    }
+  }
+}

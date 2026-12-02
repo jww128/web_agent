@@ -26,7 +26,7 @@ def add_snapshot(events, round_number, fact_ids, scan_status="scanned"):
 
 
 def test_report_counts_additions_from_scanned_snapshots_and_preserves_reviews(events, capsys):
-    from web_agent.main import main
+    from web_agent.app.cli import main
 
     snapshots = [
         add_snapshot(events, round_number, fact_ids)
@@ -113,7 +113,7 @@ def test_unknown_task_reports_no_snapshots(events):
 
 
 def test_compare_selected_rounds_uses_their_committed_facts(events, capsys):
-    from web_agent.main import main
+    from web_agent.app.cli import main
 
     checkpoints = CheckpointStore(events)
     context_ref = ContextSnapshotStore(events.blob_store).save(messages=[])
@@ -146,7 +146,7 @@ def test_compare_selected_rounds_uses_their_committed_facts(events, capsys):
 
 
 def test_manual_grade_keeps_original_snapshot_and_model_opinion(events, capsys):
-    from web_agent.main import main
+    from web_agent.app.cli import main
 
     snapshot = add_snapshot(events, 1, [])
     add_snapshot(events, 2, [])
@@ -188,7 +188,7 @@ def test_manual_grade_keeps_original_snapshot_and_model_opinion(events, capsys):
     ["--snapshot-reviews", THREAD, "--set-snapshot-grade", "0", "ordinary"],
 ])
 def test_invalid_snapshot_action_is_rejected_before_storage(tmp_path, args):
-    from web_agent.main import main
+    from web_agent.app.cli import main
 
     directory = tmp_path / "runtime"
     with pytest.raises(SystemExit) as error:

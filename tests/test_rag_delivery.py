@@ -1,3 +1,4 @@
+from web_agent.app import bootstrap
 """Real CLI/factory with synthetic state, services and transport; all external I/O blocked."""
 
 import json
@@ -8,7 +9,8 @@ import dotenv
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from web_agent import graph as workflow, main as cli
+from web_agent.workflow import graph as workflow
+from web_agent.app import cli as cli
 from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.storage.checkpoint import CheckpointStore
 from web_agent.storage.events import BlobStore, EventStore, EventType
@@ -30,7 +32,7 @@ def isolated(monkeypatch):
     monkeypatch.setattr("socket.socket.connect", unexpected)
     monkeypatch.setattr("socket.getaddrinfo", unexpected)
     monkeypatch.setattr("builtins.input", unexpected)
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda: False)
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda **kwargs: False)
     for name in list(os.environ):
         if name.startswith(("WEB_AGENT_RAG_", "CONTEXT_", "SUMMARY_MAX_", "COMPRESSION_")) or name == "WEB_AGENT_FACT_FIELDS":
             monkeypatch.delenv(name)
@@ -51,8 +53,8 @@ def inject_entry(monkeypatch, model, *, hits=None, result=None):
         configured.append(settings)
         return SimpleNamespace(model=model, summarizer=Summarizer(), recon_tools=[fixture_count], exploit_tools=[])
 
-    monkeypatch.setattr(workflow, "RagClient", client)
-    monkeypatch.setattr(workflow, "_load_services", services)
+    monkeypatch.setattr(bootstrap, "RagClient", client)
+    monkeypatch.setattr(bootstrap, "load_services", services)
     monkeypatch.setattr(cli, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex="t")))
     monkeypatch.setattr(cli, "_make_initial_state", lambda **kwargs: state())
     return clients, configured
@@ -177,7 +179,7 @@ def test_factory_loads_sample_environment_and_disabled_mode_never_constructs_cli
     monkeypatch.setenv("WEB_AGENT_RAG_QUERY_LIMIT", "0")
     monkeypatch.setenv("WEB_AGENT_RAG_READ_LIMIT", "1")
     monkeypatch.setenv("WEB_AGENT_RAG_ENDPOINT", "http://127.0.0.1:19091/query")
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda: loaded.append(True))
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda **kwargs: loaded.append(True))
     clients, configured = inject_entry(monkeypatch, Model([KeyboardInterrupt()]))
     graph = cli._build_graph(persistence=h.persistence, entry_node="analyze")
     with pytest.raises(KeyboardInterrupt):
