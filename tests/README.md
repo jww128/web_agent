@@ -1,0 +1,46 @@
+# 测试维护与离线验证
+
+从 `web_agent/` 目录执行以下命令。解释器沿用现有 agent 环境，脚本把当前 worktree 的包放到搜索路径首位，并在收集前安装隔离。不要用无白名单的整库 pytest 替代该入口。
+
+```powershell
+E:\CTF_AGENT\agent\.venv\Scripts\python.exe -B tests/run_5b5_offline.py --collect-only
+E:\CTF_AGENT\agent\.venv\Scripts\python.exe -B tests/run_5b5_offline.py
+E:\CTF_AGENT\agent\.venv\Scripts\python.exe -B tests/run_5b5_offline.py --group architecture
+```
+
+`--group` 支持 app、architecture、context、domain、models、observability、rag、runtime、storage、tools。`runtime` 包括 rollback 和 snapshots 子目录。`--baseline` 仅选择最早的七个上下文/存储回归文件。以上入口按文件路径直接执行，不使用 `python -m tests...`。
+
+## 文件归属
+
+| 目录 | 内容 |
+| --- | --- |
+| `app/` | 注入依赖的 CLI、配置校验、资源路径和装配 |
+| `architecture/` | 导入方向、无环依赖、迁移契约和测试布局门禁 |
+| `context/`、`storage/` | 上下文、预算、压缩、事件/快照/归档和格式兼容 |
+| `domain/`、`models/`、`observability/` | 纯数据、模型调用生命周期及事件投影 |
+| `rag/` | 模拟查询、版本、选择、分页、恢复和交付闭环 |
+| `runtime/` | 事件提交、恢复、事实与状态；`rollback/`、`snapshots/` 分别维护回退和快照 |
+| `tools/` | 模拟注册与工厂、浏览器会话协议、合成结果分类与归档 |
+| `support/` | 共享合成模型、临时存储构造、静态源码检查和离线入口实现 |
+| `fixtures/` | 中性合成兼容样本、结构指纹和迁移前测试清单 |
+| `manual/` | 负责人单独审查的子进程、现场依赖及操作实现相关用例 |
+
+根目录保留五个阶段驱动、测试收集配置和原 `eval_*.py`。eval 文件未导入、未运行。`题目实测/` 保持原样，不属于源码检查或离线收集范围。
+
+40 个旧测试模块的对应关系见 [迁移映射](support/migration_5b5.json)。旧阶段日志中的平铺路径和自定义 runner 片段反映当时提交，查历史实现应使用对应 Git 提交；当前维护命令以本页为准。`run_5b1_offline.py` 至 `run_5b4_offline.py` 保留各自的文件选择，调用同一隔离实现，不代表复现旧提交的运行环境。
+
+## 收集与运行边界
+
+[suites.py](support/suites.py) 显式列出每阶段文件，5B-5 为 39 个模块。默认收集配置排除 manual、eval 和实际记录目录；它只是防止误收集，完整隔离仍由 [offline.py](support/offline.py) 提供。
+
+隔离入口关闭 pytest 插件自动发现，拦截网络连接、外部进程、生产服务构造、dotenv 和计数资产加载，拒绝读取运行目录与凭据文件，拒绝导入 manual/eval 和真实浏览器、容器等依赖。每次执行创建新的 worktree 内临时目录，绝不复用现场数据库或 Blob。这是经审核测试的防误用边界，不是对任意不可信 Python 代码的安全沙箱。
+
+前一阶段被 deselect 的四项子进程检查现在位于 `manual/test_entry_process.py`，不再进入离线白名单。`manual/test_model_calls.py` 依赖 eval 报告代码；两个旧工具测试模块包含现场依赖或具体操作实现检查。manual 不等同于全部联网，但均未获得本阶段离线执行资格。通用结果分类与归档的两项合成检查已单独归入 `tools/test_tool_results.py`。其余负责人验收用例仅保留源码，不能把未运行项写成通过。
+
+## 新增与迁移测试
+
+先审查导入、fixture、被测入口及副作用，在对应职责目录加入用例，并明确登记到当前阶段白名单。可复用的中性数据和依赖构造放入 `support/`，测试模块之间不相互导入。新的 fixture 应使用模拟依赖和 pytest 临时目录；未知外部执行结果不通过重放确认。
+
+架构检查只读取显式生产目录与明确列出的测试目录，不递归扫描实际记录。迁移前清单按 `6ab2d51` 固定原测试函数与断言；其中四个导入门禁因目录加深调整了枚举方式，保留名称/归属检查，其余函数除导入语句外校验 AST 指纹。需要有意修改旧断言时，先说明契约变化及对应验证，不以重新生成指纹掩盖行为变化。
+
+执行结果及未验收项见 [5B-5 开发日志](../documents/5B-5_测试分类与最终交付_开发日志.md)。

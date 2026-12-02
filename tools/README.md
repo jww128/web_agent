@@ -36,6 +36,6 @@ web/code 工厂复制工具对象，使工具元数据不被其他装配修改�
 
 ## 扩展位置与兼容
 
-增加能力时，提供 Manifest 和 `create_tools(services)` 工厂，然后显式注册并由 profile 选择；不需要编辑事件记录器、Checkpoint 或运行时结果复用代码。离线扩展例子见 [注册与调用测试](../tests/test_tool_registry.py)。工厂必须按 Manifest 顺序返回完整的 `BaseTool` 集合。
+增加能力时，提供 Manifest 和 `create_tools(services)` 工厂，然后显式注册并由 profile 选择；不需要编辑事件记录器、Checkpoint 或运行时结果复用代码。离线扩展例子见 [注册与调用测试](../tests/tools/test_tool_registry.py)。工厂必须按 Manifest 顺序返回完整的 `BaseTool` 集合。
 
 内部导入使用新目录。仅 `tools/http_request.py`、`tools/raw_http_request.py` 保留已确认外部使用的同名属性延迟转发，未承诺旧路径下其他私有符号兼容。没有实现运行中模型选包、热装卸、工具总管、完整 Trace 或查看器。

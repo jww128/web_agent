@@ -1,0 +1,100 @@
+{
+  "baseline_commit": "6ab2d51",
+  "files": {
+    "test_main.py": "app/test_main.py",
+    "test_application_migration.py": "app/test_application_migration.py",
+    "test_foundation_contracts.py": "architecture/test_foundation_contracts.py",
+    "test_package_migration.py": "architecture/test_package_migration.py",
+    "test_context_plan.py": "context/test_context_plan.py",
+    "test_context_compression.py": "context/test_context_compression.py",
+    "test_context_runtime.py": "context/test_context_runtime.py",
+    "test_environment_summary.py": "domain/test_environment_summary.py",
+    "test_model_gateway.py": "models/test_model_gateway.py",
+    "test_graph_event_bridge.py": "observability/test_graph_event_bridge.py",
+    "test_rollback_console.py": "observability/test_rollback_console.py",
+    "test_rag_client.py": "rag/test_rag_client.py",
+    "test_rag_store.py": "rag/test_rag_store.py",
+    "test_rag_recovery.py": "rag/test_rag_recovery.py",
+    "test_rag_graph.py": "rag/test_rag_graph.py",
+    "test_rag_delivery.py": "rag/test_rag_delivery.py",
+    "test_execution.py": "runtime/test_execution.py",
+    "test_message_rebuilder.py": "runtime/test_message_rebuilder.py",
+    "test_node_wrappers.py": "runtime/test_node_wrappers.py",
+    "test_recovery_view.py": "runtime/test_recovery_view.py",
+    "test_state_projector.py": "runtime/test_state_projector.py",
+    "test_fact_collection.py": "runtime/test_fact_collection.py",
+    "test_structured_facts.py": "runtime/test_structured_facts.py",
+    "test_branch_summary.py": "runtime/rollback/test_branch_summary.py",
+    "test_branch_summary_batches.py": "runtime/rollback/test_branch_summary_batches.py",
+    "test_candidate_context.py": "runtime/rollback/test_candidate_context.py",
+    "test_rollback_loop.py": "runtime/rollback/test_rollback_loop.py",
+    "test_progress_snapshot.py": "runtime/snapshots/test_progress_snapshot.py",
+    "test_snapshot_review.py": "runtime/snapshots/test_snapshot_review.py",
+    "test_event_store.py": "storage/test_event_store.py",
+    "test_checkpoint.py": "storage/test_checkpoint.py",
+    "test_checkpoint_context.py": "storage/test_checkpoint_context.py",
+    "test_context_snapshot.py": "storage/test_context_snapshot.py",
+    "test_history_archive.py": "storage/test_history_archive.py",
+    "test_history_codec.py": "storage/test_history_codec.py",
+    "test_tool_registry.py": "tools/test_tool_registry.py",
+    "test_browser_adapter.py": "tools/test_browser_adapter.py",
+    "test_model_calls.py": "manual/test_model_calls.py",
+    "test_tool_normalization.py": "manual/test_tool_normalization.py",
+    "test_tool_reliability.py": "manual/test_tool_reliability.py"
+  },
+  "helpers": {
+    "web_agent.tests.test_context_runtime": [
+      "CONFIG",
+      "Primary",
+      "Summarizer",
+      "apply",
+      "boundary",
+      "initial",
+      "runtime",
+      "services",
+      "summary"
+    ],
+    "web_agent.tests.test_context_compression": [
+      "Model",
+      "applied",
+      "commit",
+      "initial",
+      "restore",
+      "store",
+      "summary"
+    ],
+    "web_agent.tests.test_rollback_loop": [
+      "SummaryModel",
+      "fixture_import",
+      "primary_replies",
+      "start_loop"
+    ],
+    "web_agent.tests.test_rag_client": [
+      "Transport",
+      "card",
+      "client",
+      "fact",
+      "response"
+    ],
+    "web_agent.tests.test_rag_graph": [
+      "Bound",
+      "CONFIG",
+      "Model",
+      "bootstrap",
+      "call",
+      "factory",
+      "fixture_count",
+      "state"
+    ],
+    "web_agent.tests.test_rag_store": [
+      "Client",
+      "Harness",
+      "active_selection"
+    ],
+    "web_agent.tests.test_model_gateway": [
+      "answer",
+      "invoke",
+      "store"
+    ]
+  }
+}
