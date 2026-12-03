@@ -1,0 +1,15 @@
+# Non-secret local startup configuration. Existing Agent credentials stay with its original bootstrap.
+embedding_executable = 'F:\llama.cpp\llama-b11401-bin-win-cuda-13.4-x64\llama-server.exe'
+embedding_model = 'F:\llama.cpp\models\embedding\Qwen3-Embedding-0.6B-Q8_0.gguf'
+embedding_port = 8081
+embedding_dimensions = 1024
+embedding_context = 4096
+embedding_gpu_layers = 0
+rag_python = 'E:\CTF_AGENT\RAG\.venv\Scripts\python.exe'
+rag_directory = 'E:\CTF_AGENT\RAG'
+rag_port = 8091
+startup_timeout = 120.0
+probe_timeout = 65.0
+poll_interval = 0.5
+agent_stop_timeout = 15.0
+service_stop_timeout = 5.0

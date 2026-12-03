@@ -1,5 +1,7 @@
 # 测试维护与离线验证
 
+6A 统一启动阶段使用 `tests/run_6a_offline.py`，复用下述收集前隔离，显式选择 5B-5 白名单和新增的 `app/test_launcher.py`。例如 `python -B tests/run_6a_offline.py --group app`；完整检查省略 `--group`。新增用例只使用模拟进程、模拟协议及新的临时管理记录，不调用 Windows 进程接口、真实服务或实际任务存储。
+
 从 `web_agent/` 目录执行以下命令。解释器沿用现有 agent 环境，脚本把当前 worktree 的包放到搜索路径首位，并在收集前安装隔离。不要用无白名单的整库 pytest 替代该入口。
 
 ```powershell

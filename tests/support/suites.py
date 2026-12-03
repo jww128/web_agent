@@ -172,3 +172,5 @@ SUITES = {
         'architecture/test_release_layout.py',
     ),
 }
+
+SUITES["6A"] = (*SUITES["5B-5"], "app/test_launcher.py")
