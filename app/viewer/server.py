@@ -1,10 +1,11 @@
-"""Loopback-only static console and bounded read-only JSON queries."""
+"""Loopback console with bounded observation queries and explicit lifecycle control."""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 from pathlib import Path
 import sqlite3
+import secrets
 from urllib.parse import parse_qs, urlsplit
 
 from web_agent.app.launcher.state import StateStore
@@ -19,11 +20,13 @@ ASSETS = {"/": "index.html", "/index.html": "index.html", "/app.css": "app.css",
 
 
 class ConsoleApp:
-    def __init__(self, *, view=None, state_directory=None, liveness=None, demo=False, port=8787):
+    def __init__(self, *, view=None, state_directory=None, liveness=None, demo=False, port=8787, control=None):
         self.view = view
         self.state_directory = state_directory
         self.liveness = liveness
         self.demo, self.port = demo, port
+        self.control = None if demo else control
+        self.control_token = secrets.token_urlsafe(32) if self.control else None
 
     def services(self, state=None):
         if self.demo or self.state_directory is None:
@@ -55,8 +58,10 @@ class ConsoleApp:
                     and marker["session_id"] == record["session_id"]
                     and marker["pid"] == record["identity"]["pid"]):
                 active = {key: marker[key] for key in ("thread_id", "run_id", "pid")}
-        return {"version": "6B", "demo": self.demo, "read_only": True,
-                "services": services, "active_task": active}
+        return {"version": "6B-1", "demo": self.demo, "read_only": self.control is None,
+                "services": services, "active_task": active,
+                "control": self.control.snapshot() if self.control else None,
+                "control_token": self.control_token}
 
     def json_route(self, route, args):
         def value(name, default=None):
@@ -90,7 +95,7 @@ class ConsoleApp:
             return self.view.event(thread, value("event_id"), value("offset", "0"))
         raise LookupError("unknown route")
 
-    def request(self, method, target, headers):
+    def request(self, method, target, headers, body=b""):
         allowed = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
         response_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"}
@@ -101,9 +106,30 @@ class ConsoleApp:
             return result(403, {"error": "local_origin_required"})
         if headers.get("Origin") and headers["Origin"] not in {"http://" + host for host in allowed}:
             return result(403, {"error": "local_origin_required"})
+        parsed = urlsplit(target)
+        if method == "POST" and parsed.path.startswith("/api/control/") and self.control:
+            from web_agent.app.viewer.control import ControlConflict
+            origin = "http://" + headers.get("Host", "")
+            token = headers.get("X-Console-Token", "")
+            if (headers.get("Origin") != origin or not isinstance(token, str)
+                    or not secrets.compare_digest(token.encode("utf-8"), self.control_token.encode("ascii"))):
+                return result(403, {"error": "control_origin_or_token_required"})
+            if (parsed.query or headers.get("Content-Type", "").split(";")[0].strip() != "application/json"
+                    or headers.get("Transfer-Encoding") or len(body) > 32768):
+                return result(400, {"error": "invalid_control_request"})
+            try:
+                payload = json.loads(body)
+                return result(202, self.control.submit(parsed.path.removeprefix("/api/control/"), payload))
+            except ControlConflict:
+                return result(409, {"error": "control_busy"})
+            except LookupError:
+                return result(404, {"error": "unknown_control"})
+            except (ValueError, TypeError, UnicodeError):
+                return result(400, {"error": "invalid_control_input"})
+            except Exception:
+                return result(503, {"error": "control_temporarily_unavailable"})
         if method != "GET":
             return result(405, {"error": "read_only"})
-        parsed = urlsplit(target)
         try:
             if parsed.path in ASSETS:
                 path = STATIC / ASSETS[parsed.path]
@@ -129,10 +155,25 @@ def make_handler(app):
             self.end_headers()
             self.wfile.write(body)
         def do_POST(self):
-            status, headers, body = app.request("POST", self.path, self.headers)
+            self.close_connection = True
+            try:
+                length = int(self.headers.get("Content-Length", "-1"))
+                if not 0 <= length <= 32768 or self.headers.get("Transfer-Encoding"):
+                    self.send_error(400)
+                    return
+                self.connection.settimeout(5)
+                payload = self.rfile.read(length)
+                if len(payload) != length:
+                    self.send_error(400)
+                    return
+            except (ValueError, OSError):
+                self.send_error(400)
+                return
+            status, headers, body = app.request("POST", self.path, self.headers, payload)
             self.send_response(status)
             for key, value in headers.items():
                 self.send_header(key, value)
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
         def log_message(self, *args):
@@ -146,21 +187,29 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--runtime-directory", type=Path, default=DEFAULT_PATHS.runtime_directory)
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_PATHS.deployment_directory / ".services")
+    parser.add_argument("--config", type=Path, help="same non-secret launch TOML as the command-line launcher")
+    parser.add_argument("--read-only", action="store_true", help="disable page lifecycle commands")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
-    liveness = None
+    liveness, control = None, None
     if not args.demo:
-        from web_agent.app.launcher.windows import NativeWindows
+        from web_agent.app.launcher.windows import WindowsBackend
         try:
-            liveness = NativeWindows().alive
-        except OSError:
-            pass
+            backend = WindowsBackend()
+            liveness = backend.alive
+            if not args.read_only and args.runtime_directory.resolve() == DEFAULT_PATHS.runtime_directory.resolve():
+                from web_agent.app.launcher.config import LaunchConfig
+                from web_agent.app.launcher.manager import Launcher
+                from web_agent.app.viewer.control import ConsoleControl
+                control = ConsoleControl(Launcher(LaunchConfig.read(args.config), StateStore(args.state_dir), backend))
+        except (OSError, ValueError) as exc:
+            print(f"Console control unavailable: {type(exc).__name__}", flush=True)
     app = ConsoleApp(view=None if args.demo else RunView(args.runtime_directory / "events.sqlite3"),
-                     state_directory=args.state_dir, liveness=liveness, demo=args.demo, port=args.port)
+                     state_directory=args.state_dir, liveness=liveness, demo=args.demo, port=args.port, control=control)
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app)) as server:
-            print(f"Web Agent 6B · http://127.0.0.1:{args.port}/{'?demo=1' if args.demo else ''} · read-only", flush=True)
+            print(f"Web Agent 6B-1 · http://127.0.0.1:{args.port}/{'?demo=1' if args.demo else ''} · {'control enabled' if control else 'read-only'}", flush=True)
             server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         return 130

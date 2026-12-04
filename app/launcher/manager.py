@@ -82,10 +82,12 @@ class Launcher:
                 raise TimeoutError(f"{spec.name}: readiness timeout ({last_error}); dependencies retained")
             self.backend.sleep(min(self.config.poll_interval, max(0, deadline - self.backend.now())))
 
-    def run(self, arguments=(), *, rag_enabled=True):
+    def run(self, arguments=(), *, rag_enabled=True, background=False, on_claim=None):
         token = self._claim()
         agent = None
         try:
+            if on_claim is not None:
+                on_claim()
             if rag_enabled:
                 for spec in self.config.specs():
                     self._ensure(spec, token)
@@ -93,12 +95,15 @@ class Launcher:
                 state = self.store.load()
                 self._check_run(state, token)
                 command = self.config.agent_command(arguments)
-                agent = self.backend.spawn(command, DEFAULT_PATHS.deployment_directory, "agent",
-                                           self.store.directory, env={
+                environment = {
                     "WEB_AGENT_RAG_ENABLED": "true" if rag_enabled else "false",
                     "WEB_AGENT_RAG_ENDPOINT": self.config.rag_url,
                     "WEB_AGENT_LAUNCH_SESSION": token,
-                })
+                }
+                if background:
+                    environment["WEB_AGENT_LAUNCH_BACKGROUND"] = "true"
+                agent = self.backend.spawn(command, DEFAULT_PATHS.deployment_directory, "agent",
+                                           self.store.directory, env=environment)
                 # Task arguments stay in the original Agent path, not in this registry.
                 state["services"]["agent"] = {"identity": agent.as_dict(), "adopted": False, "session_id": token}
                 self.store.save(state)
@@ -146,7 +151,7 @@ class Launcher:
         if not self._wait(identity, self.config.service_stop_timeout):
             raise TimeoutError(f"{name}: exit not confirmed; registry retained")
 
-    def stop(self):
+    def stop(self, *, agent_only=False):
         with self.store.locked():
             state = self.store.load()
             if self._alive(state["stopping"]):
@@ -158,7 +163,7 @@ class Launcher:
             records = dict(state["services"])
         errors = []
         try:
-            for name in ("agent", "rag", "embedding"):
+            for name in (("agent",) if agent_only else ("agent", "rag", "embedding")):
                 record = records.get(name)
                 if record is None:
                     continue

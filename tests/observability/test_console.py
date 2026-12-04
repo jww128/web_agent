@@ -33,6 +33,7 @@ from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
 from web_agent.runtime.state_projector import StateProjector
 from web_agent.observability.graph_events import NodeOutputRecorder
 from web_agent.domain.state import make_initial_state
+from web_agent.app.viewer.control import ConsoleControl, ControlConflict
 
 
 def components(tmp_path):
@@ -428,3 +429,196 @@ def test_worker_exit_clears_its_marker_without_stopping_other_processes(tmp_path
     monkeypatch.setattr("web_agent.app.cli.main",lambda:0)
     assert agent_worker.main()==0
     assert read_active(tmp_path)["status"]=="finished"
+
+
+class ControlLauncher:
+    def __init__(self):
+        self.calls = []
+        self.error = None
+        self.code = 0
+
+    def run(self, arguments, *, background, on_claim):
+        on_claim()
+        self.calls.append(("run", arguments, background))
+        if self.error:
+            raise self.error
+        return self.code
+
+    def stop(self, *, agent_only):
+        self.calls.append(("stop", agent_only))
+        if self.error:
+            raise self.error
+
+
+def control_fixture():
+    launcher, jobs = ControlLauncher(), []
+    return launcher, jobs, ConsoleControl(launcher, dispatch=jobs.append)
+
+
+def test_control_new_task_arguments_are_noninteractive_and_never_in_status():
+    from web_agent.app.cli import _make_parser
+    launcher, jobs, control = control_fixture()
+    payload = {"target": "--resume", "tip": "--fixture"}
+    assert control.submit("start", payload)["phase"] == "starting"
+    with pytest.raises(ControlConflict):
+        control.submit("start", payload)
+    jobs.pop()()
+    parsed = _make_parser().parse_args(launcher.calls[0][1])
+    assert parsed.target == "--resume" and parsed.tip == "--fixture" and parsed.resume is None
+    assert launcher.calls[0][2] is True
+    assert "--fixture" not in json.dumps(control.snapshot())
+    assert control.snapshot()["phase"] == "ended"
+    control.submit("start", {"target": "fixture", "tip": ""})
+    jobs.pop()()
+    assert _make_parser().parse_args(launcher.calls[-1][1]).tip == ""
+
+
+@pytest.mark.parametrize("payload", [None, [], {}, {"target": " ", "tip": ""},
+    {"target": "fixture", "tip": None}, {"target": "f\0", "tip": ""},
+    {"target": "f", "tip": "a" * 16001}, {"target": "f", "tip": "", "hint": "unused"},
+    {"target": "f", "tip": "", "resume": "fixture"}])
+def test_control_rejects_invalid_or_unimplemented_inputs(payload):
+    launcher, jobs, control = control_fixture()
+    with pytest.raises(ValueError):
+        control.submit("start", payload)
+    assert jobs == [] and launcher.calls == []
+
+
+@pytest.mark.parametrize("action,only", [("end-agent", True), ("stop-all", False)])
+def test_control_stop_actions_and_busy_gate(action, only):
+    launcher, jobs, control = control_fixture()
+    control.submit(action, {})
+    with pytest.raises(ControlConflict):
+        control.submit("stop-all", {})
+    with pytest.raises(ControlConflict):
+        control.submit("start", {"target": "fixture", "tip": ""})
+    jobs.pop()()
+    assert launcher.calls == [("stop", only)]
+    assert control.snapshot()["phase"] == "stopped"
+
+
+def test_immediate_stop_waits_for_start_claim_and_does_not_overwrite_stop_result():
+    from threading import Event, Thread
+    launcher, jobs, control = control_fixture()
+    claimed, stopped = Event(), Event()
+    def run(arguments, *, background, on_claim):
+        claimed.set()
+        on_claim()
+        assert stopped.wait(2)
+        raise RuntimeError("synthetic cancellation")
+    def stop(*, agent_only):
+        assert claimed.is_set()
+        stopped.set()
+    launcher.run, launcher.stop = run, stop
+    control.submit("start", {"target": "fixture", "tip": ""})
+    control.submit("end-agent", {})
+    # Start the stop worker first: it cannot act until the run claims ownership.
+    stop_thread = Thread(target=jobs[1])
+    stop_thread.start()
+    jobs[0]()
+    stop_thread.join(2)
+    assert not stop_thread.is_alive()
+    assert control.snapshot() == {"phase": "stopped", "error": None, "exit_code": None,
+                                  "run_busy": False, "stop_busy": False}
+
+
+def test_control_failure_returns_only_error_category_and_allows_retry():
+    launcher, jobs, control = control_fixture()
+    launcher.error = OSError("SYNTHETIC_PRIVATE_INPUT")
+    control.submit("start", {"target": "fixture", "tip": ""})
+    jobs.pop()()
+    assert control.snapshot()["error"] == "OSError"
+    assert "SYNTHETIC_PRIVATE_INPUT" not in json.dumps(control.snapshot())
+    launcher.error = None
+    control.submit("stop-all", {})
+    jobs.pop()()
+    assert control.snapshot()["phase"] == "stopped"
+
+
+def test_control_dispatch_failure_releases_gates():
+    launcher, _, control = control_fixture()
+    def failed(job):
+        raise RuntimeError("fixture dispatch failure")
+    control._dispatch = failed
+    with pytest.raises(RuntimeError):
+        control.submit("start", {"target": "fixture", "tip": ""})
+    assert control.snapshot()["run_busy"] is False
+    assert control.snapshot()["error"] == "DispatchError"
+
+
+def test_control_api_origin_token_validation_and_demo_isolation():
+    launcher, jobs, control = control_fixture()
+    app = ConsoleApp(control=control)
+    headers = {"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787",
+               "Content-Type": "application/json", "X-Console-Token": app.control_token}
+    route, body = "/api/control/start", b'{"target":"fixture","tip":""}'
+    for patch in ({"Origin": "https://outside.example"}, {"Origin": ""},
+                  {"X-Console-Token": "invalid"}, {"X-Console-Token": "无效"}, {"Host": "outside.example"},
+                  {"Sec-Fetch-Site": "cross-site"}):
+        assert app.request("POST", route, {**headers, **patch}, body)[0] == 403
+    for invalid in (b"[]", b"invalid", b"\xff", b"x" * 32769):
+        assert app.request("POST", route, headers, invalid)[0] == 400
+    assert app.request("POST", route, {**headers, "Content-Type": "text/plain"}, body)[0] == 400
+    assert app.request("GET", route, headers)[0] == 404
+    assert app.request("POST", route, headers, body)[0] == 202
+    assert app.request("POST", route, headers, body)[0] == 409
+    assert len(jobs) == 1 and launcher.calls == []
+    assert app.info()["read_only"] is False
+    demo = ConsoleApp(demo=True, control=control)
+    assert demo.info()["control_token"] is None
+    assert demo.request("POST", route, headers, body)[0] == 405
+
+
+@pytest.mark.parametrize("length,payload,status", [("2", b"{}", 202), ("40000", b"", 400),
+    ("bad", b"", 400), ("-1", b"", 400), ("2", b"{", 400)])
+def test_post_handler_reads_only_bounded_complete_body_without_socket(length, payload, status):
+    from io import BytesIO
+    from web_agent.app.viewer.server import make_handler
+    launcher, jobs, control = control_fixture()
+    app = ConsoleApp(control=control)
+    handler = make_handler(app).__new__(make_handler(app))
+    handler.headers = {"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787",
+        "Content-Type": "application/json", "X-Console-Token": app.control_token, "Content-Length": length}
+    handler.path = "/api/control/end-agent"
+    handler.connection = SimpleNamespace(settimeout=lambda timeout: None)
+    handler.rfile, handler.wfile = BytesIO(payload), BytesIO()
+    statuses = []
+    handler.send_response = handler.send_error = statuses.append
+    handler.send_header = lambda *args: None
+    handler.end_headers = lambda: None
+    handler.do_POST()
+    assert statuses == [status]
+    assert len(jobs) == (1 if status == 202 else 0)
+
+
+@pytest.mark.parametrize("mode,enabled", [("control", True), ("demo", False),
+                                         ("read-only", False), ("custom-runtime", False)])
+def test_console_entry_wires_control_without_real_services_or_listener(tmp_path, monkeypatch, mode, enabled):
+    from contextlib import contextmanager
+    from web_agent.app.viewer import server
+    from web_agent.app.launcher import windows
+    apps = []
+    backend = SimpleNamespace(alive=lambda identity: False)
+    def native_backend():
+        assert mode != "demo"
+        return backend
+    monkeypatch.setattr(windows, "WindowsBackend", native_backend)
+    monkeypatch.setattr(server, "RunView", lambda path: None)
+    monkeypatch.setattr(server, "make_handler", lambda app: apps.append(app) or "synthetic-handler")
+    @contextmanager
+    def listener(address, handler):
+        assert address == ("127.0.0.1", 8787) and handler == "synthetic-handler"
+        yield SimpleNamespace(serve_forever=lambda **kwargs: None)
+    monkeypatch.setattr(server, "ThreadingHTTPServer", listener)
+    config = tmp_path / "launch.toml"
+    config.write_text("rag_port = 18091\n", encoding="utf-8")
+    argv = ["--state-dir", str(tmp_path / "registry"), "--config", str(config)]
+    if mode in {"demo", "read-only"}:
+        argv += ["--" + mode]
+    elif mode == "custom-runtime":
+        argv += ["--runtime-directory", str(tmp_path / "synthetic-records")]
+    assert server.main(argv) == 0
+    assert (apps[0].control is not None) == enabled
+    if enabled:
+        assert apps[0].control.launcher.config.rag_port == 18091
+    assert not (tmp_path / "registry").exists()

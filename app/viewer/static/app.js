@@ -127,7 +127,42 @@
     return fetchJSON(route,p);
   };
 
+  function controls(info){
+    S.controlInfo=info;
+    const c=info.control||{},enabled=!S.demo&&!!info.control_token,stopping=!!c.stop_busy,
+      running=!!c.run_busy||info.services?.agent?.alive===true,pending=!!S.commandPending;
+    $('control-badge').textContent=enabled?'本机控制':'只读';
+    $('start-agent').disabled=!enabled||pending||stopping||running;
+    $('end-agent').disabled=!enabled||pending||stopping;
+    $('stop-all').disabled=!enabled||pending||stopping;
+    $('run-target').disabled=$('run-tip').disabled=!enabled||pending||stopping||running;
+    $('run-hint').disabled=true;
+    const names={idle:'待启动',starting:'正在准备依赖',running:'Agent 运行中',ending_agent:'正在结束 Agent',stopping_all:'正在全部停止',ended:'Agent 已结束',stopped:'停止操作已完成',failed:'操作未完成'};
+    $('control-state').textContent=pending?'正在提交':!enabled?'只读模式':running&&c.phase==='idle'?'Agent 运行中':names[c.phase]||'等待状态';
+    $('control-message').textContent=!enabled?(S.demo?'演示只展示合成数据，控制按钮不可用。':'控制未启用：请使用默认运行目录、Windows 环境及有效启动配置。'):
+      c.phase==='failed'?'操作未完成'+(c.error?'（'+c.error+'）':'')+'。检查配置或进程状态后手动重试。':
+      stopping?'先通知 Agent 收尾，超时后终止；未提交的结果保持未知。':
+      c.phase==='starting'?'按 Embedding → RAG → Agent 顺序检查或启动，请等待。':
+      c.exit_code!==null&&c.exit_code!==undefined?'Agent 进程退出码 '+c.exit_code+'；该数值不代表任务结论。':'Hint 尚未接入；任务输入仅在本次提交中传递。';
+  }
+  async function command(action){
+    const info=S.controlInfo;
+    if(S.commandPending||S.demo||!info?.control_token)return;
+    const payload=action==='start'?{target:$('run-target').value,tip:$('run-tip').value}:{};
+    if(action==='start'&&!payload.target.trim()){error('请先填写任务目标。');return;}
+    S.commandPending=true;controls(info);error(null);
+    try{
+      const r=await fetch('/api/control/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Console-Token':info.control_token},body:JSON.stringify(payload),cache:'no-store'});
+      if(!r.ok)throw Error(r.status===409?'已有控制操作正在进行，请等待状态更新。':'控制请求未完成（'+r.status+'），请检查状态后再操作。');
+      const control=await r.json();
+      if(action==='start')S.readMode='live';
+      controls({...info,control});
+      await current(await fetchJSON('/api/info'));
+    }catch(e){error(e.message||'未收到控制结果，请刷新状态；不会自动重试。');}
+    finally{S.commandPending=false;controls(S.controlInfo||info);}
+  }
   function services(info){
+    controls(info);
     $('services').replaceChildren();
     for(const [id,name,subtitle] of [['agent','Agent','单任务执行进程'],['rag','RAG','本地检索进程'],['embedding','Embedding','本地向量模型进程']]){
       const r=info.services?.[id],card=E('div','service'),text=E('div'),status=E('div','service-status'+(r?.alive?'':' unknown'));
@@ -136,7 +171,7 @@
       card.append(E('div','service-icon',name[0]),text,status);
       $('services').append(card);
     }
-    $('connection').textContent=S.demo?'演示模式 · 合成数据':'本机连接 · 只读';
+    $('connection').textContent=S.demo?'演示模式 · 合成数据':'本机连接';
     $('demo-link').href=S.demo?'?':'?demo=1';
     $('demo-link').textContent=S.demo?'连接本机记录':'查看演示';
   }
@@ -635,6 +670,9 @@
       empty($('compare-content'),'无法读取调用',e.message);
     }
   }
+  $('run-form').addEventListener('submit',e=>{e.preventDefault();return command('start');});
+  $('end-agent').addEventListener('click',()=>command('end-agent'));
+  $('stop-all').addEventListener('click',()=>command('stop-all'));
   $('task-select').addEventListener('change',()=>{
     const id=$('task-select').value;
     if(id)return task(id,S.demo?'demo':'manual');

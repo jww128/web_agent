@@ -273,6 +273,12 @@ class WindowsBackend:
             options["executable"] = runtime
             options["env"] = {**os.environ, **(env or {}), "__PYVENV_LAUNCHER__": str(command[0])}
         if name == "agent":
+            if env and env.get("WEB_AGENT_LAUNCH_BACKGROUND") == "true":
+                # Complete page arguments replace stdin. Task output stays in the
+                # existing filtered observation path, never in a second raw log.
+                options.update(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+                options["creationflags"] |= 0x00000008
             child = self._spawn(list(command), **options)
         else:
             # Detached services survive terminal closure and do not inherit Ctrl+C.

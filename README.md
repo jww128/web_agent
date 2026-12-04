@@ -24,4 +24,4 @@
 
 6A 新增可选的 [统一启动与停止入口](documents/6A_统一启动与停止_使用手册.md)：在包父目录运行 `python -m web_agent.launch run`，检查与复用本机 Embedding/RAG 后启动单个 Agent；`status` 查看已登记进程，`stop` 独立停止三者。Agent 结束或中断后依赖常驻，旧 CLI 保持原行为。真实进程及服务验收由负责人执行。
 
-6B 提供 [本机只读观测页面](documents/6B_本机页面_使用手册.md)：`python -m web_agent.console --demo` 查看合成演示，省略 `--demo` 默认只跟随已确认的当前运行任务；历史列表和正文分别手动选择读取。支持图与时间线联动、请求/工具结果分页、组装来源及两次调用对照。新增观测独立于原 Checkpoint，失败时主流程继续；详细覆盖与限制见 [6B 开发日志](documents/6B_运行观测与本机页面_开发日志.md)。
+6B-1 提供 [本机观测与控制页面](documents/6B_本机页面_使用手册.md)：`python -m web_agent.console` 启动页面入口，填写 Target/Tip 后可启动新任务、仅结束 Agent 或全部停止；依赖按现有 6A 契约准备和复用，Hint 暂为禁用占位。`--demo` 查看合成演示，`--read-only` 禁用控制。只自动跟随已确认的当前运行任务，历史列表和正文分别手动选择读取。支持图与时间线联动、请求/工具结果分页、组装来源及调用对照。新增观测独立于原 Checkpoint；见 [6B-1 开发日志](documents/6B-1_页面启动与结束控制_开发日志.md) 及 [6B 观测说明](documents/6B_运行观测与本机页面_开发日志.md)。

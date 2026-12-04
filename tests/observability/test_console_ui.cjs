@@ -28,11 +28,12 @@ async function harness(settings={}){
   const document={getElementById:id=>{assert.ok(nodes.has(id),id);return nodes.get(id);},createElement:tag=>new Element(tag),createTextNode:text=>Object.assign(new Element('#text'),{_text:String(text)}),createElementNS:(ns,tag)=>Object.assign(new Element(tag),{namespaceURI:ns}),visibilityState:'visible'};
   const requests=[],intervals=[],extraEvents=[];let active=settings.active;
   const context={document,location:{protocol:settings.real?'http:':'file:',search:''},URLSearchParams,structuredClone,console,
-    setInterval:fn=>intervals.push(fn),fetch:async target=>{
+    setInterval:fn=>intervals.push(fn),fetch:async (target,options={})=>{
       if(!settings.real)throw Error('network forbidden');
-      const url=new URL(target,'http://127.0.0.1:8787'),p=Object.fromEntries(url.searchParams);requests.push({route:url.pathname,...p});
+      const url=new URL(target,'http://127.0.0.1:8787'),p=Object.fromEntries(url.searchParams);requests.push({route:url.pathname,...p,method:options.method||'GET',body:options.body,headers:options.headers});
       const data=context.RUN_DEMO,t=p.thread_id,c=data.calls[p.call_id];let result;
-      if(url.pathname==='/api/info')result={demo:false,services:{agent:{pid:4101,alive:!!active}},active_task:typeof active==='function'?active(data):active||null};
+      if(url.pathname==='/api/info')result={demo:false,services:{agent:{pid:4101,alive:!!active}},active_task:typeof active==='function'?active(data):active||null,...settings.control};
+      else if(url.pathname.startsWith('/api/control/')){if(settings.command)return settings.command(url.pathname,options);result={phase:'starting',run_busy:true,stop_busy:false};}
       else if(url.pathname==='/api/tasks')result={items:data.tasks,next_offset:null};
       else if(url.pathname==='/api/task')result={graph:data.graph,counts:{},coverage:'observed'};
       else if(url.pathname==='/api/timeline'){const events=[...data.timeline(t),...extraEvents];result={items:events.slice(Number(p.cursor)||0),cursor:String(events.length),has_more:false};}
@@ -90,6 +91,46 @@ test('CSS has no external assets and HTML uses accessible local-only controls',(
   const css=fs.readFileSync(path.join(root,'app.css'),'utf8'),html=fs.readFileSync(path.join(root,'index.html'),'utf8');
   assert.ok(!/url\(\s*["']?https?:|@import\s+["']https?:/.test(css));assert.ok(!/src="https?:/.test(html));
   assert.match(html,/aria-label="选择任务"/);assert.match(html,/role="alert"/);
+});
+
+test('demo keeps lifecycle controls and hint disabled',async()=>{
+  const h=await harness();
+  for(const id of ['start-agent','end-agent','stop-all','run-hint'])assert.equal(h.get(id).disabled,true,id);
+  await h.get('run-form').listeners.submit({preventDefault(){}});
+  assert.equal(h.requests.length,0);
+});
+
+test('page start submits only target and tip with a control token and prevents duplicate submission',async()=>{
+  let release;
+  const h=await harness({real:true,control:{control_token:'fixture-token',control:{phase:'idle',run_busy:false,stop_busy:false}},
+    command:()=>new Promise(resolve=>{release=()=>resolve({ok:true,json:async()=>({phase:'starting',run_busy:true,stop_busy:false})});})});
+  assert.equal(h.get('start-agent').disabled,false);
+  h.get('run-target').value='fixture-target';h.get('run-tip').value='';h.get('run-hint').value='must not submit';
+  const first=h.get('run-form').listeners.submit({preventDefault(){}});
+  await h.get('run-form').listeners.submit({preventDefault(){}});
+  assert.equal(h.get('start-agent').disabled,true);
+  const writes=h.requests.filter(r=>r.method==='POST');assert.equal(writes.length,1);
+  assert.deepEqual(JSON.parse(writes[0].body),{target:'fixture-target',tip:''});
+  assert.equal(writes[0].headers['X-Console-Token'],'fixture-token');
+  assert.equal(writes[0].route,'/api/control/start');
+  release();await first;
+  assert.ok(!h.requests.some(r=>r.route==='/api/tasks'),'start must not enumerate old tasks');
+});
+
+test('two stop buttons submit distinct actions and starting state still permits stop',async()=>{
+  const h=await harness({real:true,control:{control_token:'fixture-token',control:{phase:'starting',run_busy:true,stop_busy:false}}});
+  assert.equal(h.get('start-agent').disabled,true);
+  assert.equal(h.get('end-agent').disabled,false);
+  await h.get('end-agent').click();await h.get('stop-all').click();
+  assert.deepEqual(h.requests.filter(r=>r.method==='POST').map(r=>r.route),['/api/control/end-agent','/api/control/stop-all']);
+  assert.equal(h.get('run-hint').disabled,true);
+});
+
+test('control errors are visible and requests are never retried automatically',async()=>{
+  const h=await harness({real:true,control:{control_token:'fixture-token',control:{phase:'idle'}},command:async()=>({ok:false,status:409})});
+  h.get('run-target').value='fixture';await h.get('run-form').listeners.submit({preventDefault(){}});
+  assert.match(h.get('error').textContent,/正在进行/);await h.tick();
+  assert.equal(h.requests.filter(r=>r.method==='POST').length,1);
 });
 
 test('polling preserves an operator scroll position and keeps reading live events',async()=>{

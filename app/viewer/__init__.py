@@ -1,1 +1,1 @@
-"""Local read-only console. Importing this package opens no storage or listener."""
+"""Local observation and control console; imports open no storage or listener."""

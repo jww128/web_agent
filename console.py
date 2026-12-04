@@ -1,4 +1,4 @@
-"""Local read-only observation console; never starts Agent or dependencies."""
+"""Local observation console with explicit task start and service stop controls."""
 from web_agent.app.viewer.server import main
 
 

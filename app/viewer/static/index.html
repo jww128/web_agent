@@ -10,11 +10,19 @@
   <header class="topbar">
     <a class="brand" href="./"><span class="brand-mark">W</span><span>WEB AGENT<small>OBSERVATION CONSOLE</small></span></a>
     <nav aria-label="页面"><button class="nav-tab active" id="observe-tab">运行观测</button><button class="nav-tab" id="compare-tab">调用对照</button></nav>
-    <div class="header-right"><span class="version">6B · 首版</span><span class="readonly">只读</span><a id="demo-link" href="?demo=1">查看演示</a></div>
+    <div class="header-right"><span class="version">6B-1</span><span id="control-badge" class="readonly">本机控制台</span><a id="demo-link" href="?demo=1">查看演示</a></div>
   </header>
   <main>
     <section class="intro"><div><p class="eyebrow">RUN EXPLORER</p><h1>让每一次执行，都有迹可循。</h1><p>沿着流程定位调用，检查上下文如何组成，以及工具实际返回了什么。</p></div><div id="connection" class="connection">正在连接</div></section>
     <section id="services" class="services" aria-label="服务进程状态"></section>
+    <section class="panel run-control" aria-label="任务启动与停止">
+      <div class="panel-heading"><div><span class="section-kicker">RUN CONTROL</span><h2>任务控制</h2></div><span id="control-state" class="pill" role="status">正在连接</span></div>
+      <form id="run-form">
+        <div class="run-fields"><label for="run-target">Target · 任务目标<input id="run-target" type="text" maxlength="2048" placeholder="输入本次任务目标" required disabled></label><label for="run-tip">Tip · 补充说明<textarea id="run-tip" rows="2" maxlength="16000" placeholder="可选，将作为现有 tip 输入" disabled></textarea></label><label for="run-hint">Hint · 预留<textarea id="run-hint" rows="2" placeholder="后续接入，当前不可用" disabled></textarea></label></div>
+        <div class="run-actions"><button id="start-agent" type="submit" disabled>启动任务</button><button id="end-agent" type="button" class="secondary" disabled>结束 Agent</button><button id="stop-all" type="button" class="danger" disabled>全部停止</button><span id="control-message" class="muted">正在读取控制状态</span></div>
+      </form>
+      <p class="panel-hint">启动时自动准备或复用 RAG 和 Embedding。结束 Agent 保留依赖；全部停止按序关闭三个进程，页面继续保留。每次启动创建新任务。</p>
+    </section>
     <section class="task-toolbar"><div class="task-picker"><label for="task-select">当前任务</label><select id="task-select" aria-label="选择任务"></select><button id="live-task" class="quiet">查看当前运行</button><button id="history-tasks" class="quiet">选择历史任务</button><button id="more-tasks" class="quiet" hidden>更多历史任务</button></div><div class="toolbar-actions"><span id="event-count" class="muted"></span><label class="switch"><input id="follow" type="checkbox" checked>跟随最新</label><button id="refresh" class="secondary">刷新记录</button></div></section>
     <div id="coverage" class="notice" role="status"></div><div id="error" class="error-banner" role="alert" hidden></div>
     <section id="metrics" class="metrics"></section>
@@ -24,6 +32,6 @@
       <section class="panel detail-panel"><div class="panel-heading"><div><span class="section-kicker">INSPECTOR</span><h2 id="detail-title">调用详情</h2></div><span id="detail-state" class="pill">选择一条记录</span></div><div id="detail-tabs" class="detail-tabs"></div><div id="detail" class="detail-content"><div class="empty"><span class="empty-symbol">⌘</span><h3>从一次调用开始</h3><p>选择时间线记录，查看上下文、来源和执行结果。</p></div></div></section>
     </section>
     <section id="compare-view" class="panel compare-view" hidden><div class="panel-heading"><div><span class="section-kicker">CALL COMPARISON</span><h2>两次调用，放在一起看</h2></div><span class="muted">对照输入与已知指标，不自动判断优劣</span></div><div id="compare-controls" class="compare-controls"></div><div id="compare-content"></div></section>
-    <footer><span>Web Agent / 本机运行观测</span><span>内容按已有规则过滤 · 缺失记录保持未知 · 页面不执行任务</span></footer>
+    <footer><span>Web Agent / 本机运行观测与控制</span><span>内容按已有规则过滤 · 缺失记录保持未知 · 历史任务手动读取</span></footer>
   </main>
 </body></html>

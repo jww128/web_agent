@@ -85,6 +85,46 @@ def setup(tmp_path, **overrides):
     return Launcher(config, store, backend, reports.append), store, backend, reports
 
 
+def test_page_end_agent_retains_dependencies_and_rerun_reuses_them(tmp_path):
+    manager, store, backend, _ = setup(tmp_path)
+    backend.auto_finish = False
+    backend.on_sleep = lambda: (setattr(backend, "on_sleep", None), manager.stop(agent_only=True))
+    assert manager.run(("--tip=", "--", "fixture-target"), background=True) == 0
+    assert set(store.load()["services"]) == {"rag", "embedding"}
+    assert not any(row[0] == "terminate" for row in backend.events)
+    backend.events.clear()
+    backend.auto_finish = True
+    assert manager.run(("--tip=", "--", "fixture-target"), background=True) == 0
+    spawns = [row for row in backend.events if row[0] == "spawn"]
+    assert [row[1] for row in spawns] == ["agent"]
+    assert spawns[0][3]["WEB_AGENT_LAUNCH_BACKGROUND"] == "true"
+
+
+def test_end_agent_during_dependency_readiness_cancels_agent_and_retains_dependency(tmp_path):
+    manager, store, backend, _ = setup(tmp_path)
+    backend.on_probe = lambda name: manager.stop(agent_only=True)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        manager.run(background=True)
+    assert set(store.load()["services"]) == {"embedding"}
+    assert not any(row[:2] == ("spawn", "agent") for row in backend.events)
+
+
+def test_page_agent_background_has_no_terminal_or_raw_output_log(tmp_path, monkeypatch):
+    import subprocess
+    executable = tmp_path / "fixture.exe"
+    executable.touch()
+    calls = []
+    native = SimpleNamespace(identity=lambda pid: ProcessIdentity(pid, "fixture", str(executable)))
+    backend = WindowsBackend(native=native, spawn=lambda command, **options:
+        calls.append(options) or SimpleNamespace(pid=710, poll=lambda: None))
+    monkeypatch.setattr("web_agent.app.launcher.windows.python_runtime", lambda path: path)
+    backend.spawn((str(executable),), tmp_path, "agent", tmp_path,
+                  env={"WEB_AGENT_LAUNCH_BACKGROUND": "true"})
+    assert calls[0]["creationflags"] & 8
+    assert all(calls[0][key] == subprocess.DEVNULL for key in ("stdin", "stdout", "stderr"))
+    assert not (tmp_path / "logs").exists()
+
+
 def record(store, name, identity, command=()):
     with store.locked():
         state = store.load()
