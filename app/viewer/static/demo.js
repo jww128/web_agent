@@ -45,7 +45,7 @@
       }
       ,finish:{
         status:'succeeded',elapsed_ms:short?1830:2460,usage:{
-          input_tokens:short?1398:2184,output_tokens:short?168:214,cache_read:short?1024:768
+          input_tokens:short?1398:2184,output_tokens:short?168:214,cache_read:short?1024:768,cache_hit_rate:short?1024/1398:768/2184
         }
         ,response_ref:'synthetic-reference'
       }

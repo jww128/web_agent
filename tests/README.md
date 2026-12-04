@@ -1,5 +1,7 @@
 # 测试维护与离线验证
 
+6B-2 使用 `tests/run_6b2_offline.py`，继承 6B-1 并新增 `observability/test_display.py`，共 42 个显式模块。新增用例使用中性消息、模拟模型和新的临时存储，验证精确工具关联、正文分页、不可变来源版本和只读接口。`--group observability` 运行专项；完整检查省略分组。前端仍使用 `node --test tests/observability/test_console_ui.cjs`，覆盖长正文自动加载、纯正文显示、来源查看、两类时间线和运行中更新，不启动浏览器。
+
 6B-1 使用 `tests/run_6b1_offline.py`，沿用 6B 的 41 个显式模块，新增检查归入现有 launcher/console 测试文件。示例：`python -B tests/run_6b1_offline.py --group app` 或 `--group observability`；完整检查省略分组。启动器、进程及 HTTP 服务均注入模拟依赖，仅在新建临时目录写入合成登记；页面提交、双停止按钮、重复点击和 Hint 占位用下述 Node DOM 用例检查。
 
 6B 使用 `tests/run_6b_offline.py`，继承 6A 白名单并增加 `observability/test_console.py`。例如 `python -B tests/run_6b_offline.py --group observability`；完整检查省略分组。HTTP 在纯函数请求分派处检查，不绑定端口；前端单独执行 `node --test tests/observability/test_console_ui.cjs`，使用合成 DOM，不启动浏览器或网络。真实视觉和现场兼容由负责人验收。

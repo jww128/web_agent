@@ -39,10 +39,21 @@
   }
   ){
     const index=indexes(events);
-    return events.filter(event=>!hidden.has(event.kind)&&(kind==='all'||category(event)===kind)&&(!node||nodeFor(event,index)===node)&&(!search||JSON.stringify(event).toLowerCase().includes(search.toLowerCase())));
+    const tools=new Set(),rows=[];
+    for(const event of events){
+      if(event.kind==='model_call_started'){rows.push(event);continue;}
+      if(!event.kind.startsWith('tool_'))continue;
+      const key=event.tool_call_id||event.metadata?.tool_call_id;
+      if(!key||tools.has(key))continue;
+      // One row per tool occurrence; later execution/result records update its detail.
+      tools.add(key);rows.push(event);
+    }
+    return rows.filter(event=>(kind==='all'||category(event)===kind)&&(!search||JSON.stringify(event).toLowerCase().includes(search.toLowerCase())));
   }
   function title(event){
-    return (labels[event.kind]||event.kind)+(event.metadata?.node?' · '+event.metadata.node:event.metadata?.tool_name?' · '+event.metadata.tool_name:'');
+    if(event.kind==='model_call_started')return '上下文发送'+(event.metadata?.stage?' · '+event.metadata.stage:'');
+    if(event.kind.startsWith('tool_'))return '工具调用'+(event.metadata?.tool_name?' · '+event.metadata.tool_name:'');
+    return labels[event.kind]||event.kind;
   }
   function compare(left,right){
     const count=Math.max(left.messages.length,right.messages.length);

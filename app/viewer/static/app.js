@@ -2,7 +2,7 @@
   'use strict';
   const M=window.ConsoleModel,D=window.RUN_DEMO,$=id=>document.getElementById(id);
   const S={
-    demo:location.protocol==='file:'||new URLSearchParams(location.search).get('demo')==='1',tasks:[],task:null,events:[],cursor:null,kind:'all',search:'',node:null,selected:null,detail:null,tab:'context',epoch:0,busy:false,readMode:'live',active:null,liveRun:null
+    demo:location.protocol==='file:'||new URLSearchParams(location.search).get('demo')==='1',tasks:[],task:null,events:[],cursor:null,kind:'all',search:'',selected:null,detail:null,epoch:0,busy:false,readMode:'live',active:null,liveRun:null
   }
   ;
   function E(tag,cls,content){
@@ -90,6 +90,13 @@
       ),next_offset:null
     }
     ;
+    if(route==='/api/tool')return {name:'fixture_lookup',tool_call_id:'demo-tool-01',args:{record_id:'SAMPLE-017',field:'status'},state:'success',available:true,text:'记录 SAMPLE-017 的 status 为 available。',next_offset:null};
+    if(route==='/api/call-tools')return {state:'recorded',next_offset:null,items:p.call_id==='demo-call-after'?[]:[{name:'fixture_lookup',tool_call_id:'demo-tool-01',args:{record_id:'SAMPLE-017',field:'status'},result:{available:true,state:'success'}}]};
+    if(route==='/api/source'){
+      if(!p.path)return {items:[{reference:{archive_event_id:'fixture-summary',message_id:'fixture-summary-message'},path:'0'}],next_offset:null};
+      if(p.mode==='window')return {state:'available',role:'human',segment:'被压缩段',text:'此前确认 SAMPLE-017 的 title 为“样例条目”，status 当时待读取。',next_offset:null,next_item:null};
+      return {state:'available',reference:{archive_event_id:'fixture-summary',message_id:'fixture-summary-message'},role:'ai',text:'此前确认 SAMPLE-017 的 title 为“样例条目”，status 当时待读取。',sources:[],next_sources_offset:null,window_available:true,next_offset:null};
+    }
     if(route==='/api/part'){
       let v;
       if(p.part==='tools')v=D.tools;
@@ -110,7 +117,7 @@
       }
       else v={
         type:'ai',data:{
-          content:'已确认 SAMPLE-017 的 status 字段为 available，结论来自合成结果。',tool_calls:[]
+          content:p.call_id==='demo-call-after'?'已确认 SAMPLE-017 的 status 字段为 available，结论来自合成结果。':'接下来读取记录的 status 字段。',tool_calls:p.call_id==='demo-call-after'?[]:[{id:'demo-tool-01',name:'fixture_lookup',args:{record_id:'SAMPLE-017',field:'status'}}]
         }
       }
       ;
@@ -194,9 +201,9 @@
     if(S.demo&&!S.task&&S.tasks.length)await task(S.tasks[0].thread_id,'demo');
   }
   function clearTask(message){
-    S.epoch++;S.task=null;S.liveRun=null;S.events=[];S.cursor=null;S.node=null;S.highlight=null;
+    S.epoch++;S.task=null;S.liveRun=null;S.events=[];S.cursor=null;
     S.selected=null;S.detail=null;S.info=null;S.more=false;
-    error(null);taskOptions();renderTimeline();graph();details();$('metrics').replaceChildren();
+    error(null);taskOptions();renderTimeline();window.ConsoleDetails.closeSource();details();$('metrics').replaceChildren();
     $('coverage').className='notice';$('coverage').textContent=message;
     $('detail-state').textContent='等待选择';
   }
@@ -217,8 +224,9 @@
     return false;
   }
   async function task(id,mode='manual'){
+    window.ConsoleDetails.closeSource();
     S.epoch++;S.readMode=mode;S.task=id;S.liveRun=mode==='live'?S.active?.run_id:null;
-    S.events=[];S.cursor=null;S.node=null;S.selected=null;S.detail=null;S.info=null;S.highlight=null;
+    S.events=[];S.cursor=null;S.selected=null;S.detail=null;S.info=null;
     $('task-select').value=id;$('timeline').scrollTop=0;
     error(null);details();
     const epoch=S.epoch;
@@ -246,57 +254,9 @@
       return n;
     }
     ));
-    graph();
-  }
-  function graph(){
-    const h=$('graph'),g=S.info?.graph||{
-    }
-    ,index=M.indexes(S.events),nodes=g.nodes?.length?g.nodes:[...new Set(S.events.map(e=>M.nodeFor(e,index)).filter(Boolean))];
-    h.replaceChildren();
-    if(!nodes.length){
-      empty(h,'暂无图结构记录','旧记录的请求与结果仍可查看。');
-      return;
-    }
-    const canvas=E('div','graph-canvas'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-    svg.setAttribute('class','graph-wires');
-    svg.setAttribute('viewBox','0 0 220 '+nodes.length*86);
-    svg.setAttribute('aria-hidden','true');
-    for(const [a,b] of g.edges||[]){
-      const x=nodes.indexOf(a),y=nodes.indexOf(b);
-      if(x<0||y<0)continue;
-      const p=document.createElementNS(svg.namespaceURI,'path'),y1=x*86+34,y2=y*86+34;
-      p.setAttribute('d',y===x+1?`M88 ${y1+28} L88 ${y2-34}`:`M191 ${y1} C216 ${y1},216 ${y2},191 ${y2}`);
-      p.setAttribute('stroke',S.node===a||S.node===b?'#5de2bc':'#3c5067');
-      p.setAttribute('fill','none');
-      p.setAttribute('stroke-width','1.2');
-      svg.append(p);
-    }
-    canvas.append(svg);
-    const latest=new Map();
-    for(const e of S.events)if(e.metadata?.node&&e.kind.startsWith('node_'))latest.set(e.metadata.node,e);
-    for(const name of nodes){
-      const last=latest.get(name),row=E('div','graph-row'),n=B('','graph-node'+(S.node===name?' selected':'')+(S.highlight===name?' highlighted':''),()=>{
-        S.node=S.node===name?null:name;
-        graph();
-        renderTimeline();
-      }
-      );
-      n.setAttribute('aria-pressed',String(S.node===name));
-      const label=E('span','node-label',name.replaceAll('_',' '));
-      label.append(E('span','node-mini-status',last?.kind==='node_finished'?'完成':last?.kind==='node_failed'?'异常':last?'待闭合':'未见执行'));
-      n.append(label,E('span','node-id',name));
-      row.append(n);
-      canvas.append(row);
-    }
-    h.append(canvas);
-    if(g.edges?.length){
-      const edges=E('details','graph-edges');
-      edges.append(E('summary','','查看完整连线'),document.createTextNode(g.edges.map(e=>e.join(' → ')).join('\n')));
-      h.append(edges);
-    }
   }
   function filters(){
-    $('filters').replaceChildren(...[['all','全部'],['model','模型'],['tool','工具'],['node','节点'],['context','上下文']].map(([id,label])=>B(label,'filter'+(S.kind===id?' active':''),()=>{
+    $('filters').replaceChildren(...[['all','全部'],['model','上下文发送'],['tool','工具调用']].map(([id,label])=>B(label,'filter'+(S.kind===id?' active':''),()=>{
       S.kind=id;
       filters();
       renderTimeline();
@@ -333,7 +293,6 @@
       S.more=p.has_more;
       $('more-events').hidden=!S.more;
       if(p.items.length)renderTimeline(true);
-      graph();
       const selectedCall=S.detail?.call_id;
       if(selectedCall&&p.items.some(e=>(e.kind==='model_call_finished'||e.kind==='model_link')&&(e.metadata?.call_id||e.call_id)===selectedCall)){
         const updated=await api('/api/call',{
@@ -348,7 +307,9 @@
           details();
         }
       }
-      if(!S.selected&&S.events.length)await select(S.events.filter(e=>e.kind==='model_call_started').at(-1)||S.events.at(-1));
+      if(S.detail&&p.items.some(e=>e.kind.startsWith('tool_')))details();
+      const visible=M.visible(S.events);
+      if(!S.selected&&visible.length)await select(visible.filter(e=>e.kind==='model_call_started').at(-1)||visible.at(-1));
     }
     catch(e){
       if(epoch===S.epoch)error(e.message);
@@ -359,15 +320,15 @@
   }
   function renderTimeline(follow=false){
     const rows=M.visible(S.events,{
-      kind:S.kind,node:S.node,search:S.search
+      kind:S.kind,search:S.search
     }
     ),h=$('timeline'),oldTop=h.scrollTop,nearBottom=h.scrollHeight-(h.clientHeight||0)-oldTop<=48;
     h.replaceChildren();
     $('timeline-total').textContent=rows.length;
-    $('event-count').textContent='已读取 '+S.events.length+' 条记录';
+    $('event-count').textContent='已显示 '+rows.length+' 条记录';
     $('more-events').hidden=!S.more;
     if(!rows.length){
-      empty(h,S.task?'没有匹配的记录':'等待当前运行任务',S.task?'调整节点、类型或搜索条件。':'历史任务只在手动选择后读取。');
+      empty(h,S.task?'没有匹配的记录':'等待当前运行任务',S.task?'调整类型或搜索条件。':'历史任务只在手动选择后读取。');
       return;
     }
     for(const e of rows){
@@ -387,13 +348,11 @@
     else h.scrollTop=oldTop;
   }
   async function select(e){
+    window.ConsoleDetails.closeSource();
     S.selected=e;
     S.detail=null;
-    S.tab='context';
-    S.highlight=M.nodeFor(e,M.indexes(S.events));
     renderTimeline();
-    graph();
-    const call=e.metadata?.call_id||e.call_id,t=S.task,epoch=S.epoch;
+    const call=M.category(e)==='model'?(e.metadata?.call_id||e.call_id):null,t=S.task,epoch=S.epoch;
     $('detail-title').textContent=call?'模型调用详情':M.category(e)==='tool'?'工具调用详情':'执行记录详情';
     $('detail-state').textContent='读取中';
     empty($('detail'),'正在读取','读取已有记录，不重新执行任何调用。');
@@ -414,151 +373,29 @@
       $('detail-state').textContent='内容缺失';
     }
   }
-  function meta(items){
-    const n=E('div','meta-grid');
-    for(const [name,v] of items){
-      const item=E('div');
-      item.append(E('span','meta-label',name),E('span','meta-value',v??'—'));
-      n.append(item);
-    }
-    return n;
-  }
-  async function textPage(n,actions,route,params){
-    try{
-      let p=await api(route,params);
-      n.textContent=p.text;
-      actions.replaceChildren();
-      if(p.next_offset!==null){
-        let offset=p.next_offset;
-        const more=B('继续加载正文','text-button',async()=>{
-          try{
-            p=await api(route,{
-              ...params,offset
-            }
-            );
-            n.textContent+=p.text;
-            offset=p.next_offset;
-            more.hidden=offset===null;
-          }
-          catch(e){
-            error(e.message);
-          }
-        }
-        );
-        actions.append(more);
-      }
-    }
-    catch(e){
-      n.textContent=e.message;
-    }
-  }
   function details(){
-    const h=$('detail'),tabs=$('detail-tabs'),d=S.detail;
-    h.replaceChildren();
-    tabs.replaceChildren();
-    if(!d){
-      empty(h,'从一次调用开始','选择时间线记录，查看上下文和结果。');
-      return;
-    }
+    const host=$('detail'),d=S.detail,epoch=S.epoch;
+    if(!d){empty(host,'从一次调用开始','选择时间线记录，查看完整上下文和结果正文。');return;}
+    const valid=()=>S.detail===d&&S.epoch===epoch;
     if(d.event){
-      const e=d.event;
-      $('detail-state').textContent=e.kind.includes('failed')?'执行异常':'已有记录';
-      h.append(E('h3','inspector-heading',M.title(e)),meta([['时间',new Date(e.created_at).toLocaleString('zh-CN')],['执行尝试',e.node_execution_id||'未采集'],['调用标识',e.tool_call_id||e.metadata?.tool_call_id||'—'],['耗时',M.duration(e.metadata?.elapsed_ms)]]));
-      if(e.event_id){
-        const body=E('pre','code','读取中…'),actions=E('div','message-actions');
-        h.append(body,actions);
-        textPage(body,actions,'/api/event',{
-          thread_id:d.thread,event_id:e.event_id
-        }
-        );
-      }
-      else h.append(E('pre','code',pretty(e.metadata)),E('div','notice','开始、返回与持久化结果是不同阶段；未见结束或结果记录时保持未知。'));
-      return;
+      $('detail-state').textContent='工具调用';
+      return window.ConsoleDetails.tool(host,d.event,d.thread,api,valid);
     }
-    const done=d.finish;
-    $('detail-state').textContent=done?.status==='succeeded'?'已完成':done?.status==='failed'?'调用失败':done?.status==='cancelled'?'已中断':'结束记录未知';
-    $('detail-state').className='pill'+(!done||done.status!=='succeeded'?' warning':'');
-    for(const [id,label] of [['context','上下文'],['sources','组装来源'],['response','响应'],['tools','工具 schema'],['options','请求配置']])tabs.append(B(label,'detail-tab'+(S.tab===id?' active':''),()=>{
-      S.tab=id;
-      details();
-    }
-    ));
-    if(S.tab==='context'){
-      h.append(E('h3','inspector-heading','最终请求 · 组装层投影'),E('p','muted',d.message_count+' 条有序消息 · 可展开完整协议字段'),meta([['调用 ID',d.call_id],['模型',d.start.model_requested],['输入估计',num(d.start.estimated_input)+' tokens'],['输入 / 输出用量',num(done?.usage?.input_tokens)+' / '+num(done?.usage?.output_tokens)],['耗时',M.duration(done?.elapsed_ms)],['执行尝试',d.node_execution_id||'未采集']]));
-      for(const m of d.messages){
-        const source=d.manifest.messages?.find(x=>x.index===m.index),card=E('article','message-card'),heading=E('div','message-header'),body=E('pre','code',m.text||'正文为空，可展开协议字段');
-        heading.append(E('span','role',m.role),E('span','','消息 '+String(m.index+1).padStart(2,'0')),E('span','source-chip',M.sources[source?.source]||'未采集'));
-        card.append(heading,body);
-        if(m.state==='available'){
-          const actions=E('div','message-actions');
-          actions.append(B('展开完整消息与协议字段','text-button',()=>textPage(body,actions,'/api/part',{
-            thread_id:d.thread_id,call_id:d.call_id,part:'message',index:m.index
-          }
-          )));
-          card.append(actions);
-        }
-        h.append(card);
-      }
-      if(d.next_offset!==null)h.append(B('继续读取消息','load-more',async()=>{
-        try{
-          const p=await api('/api/call',{
-            thread_id:d.thread_id,call_id:d.call_id,offset:d.next_offset
-          }
-          );
-          d.messages.push(...p.messages);
-          d.next_offset=p.next_offset;
-          details();
-        }
-        catch(e){
-          error(e.message);
-        }
-      }
-      ));
-    }
-    else if(S.tab==='sources'){
-      h.append(E('h3','inspector-heading','这份上下文如何组成'));
-      if(d.manifest.coverage!=='captured')h.append(E('div','notice warning',d.manifest.coverage==='legacy'?'这次调用没有采集组装过程；最终请求仍可查看。':'部分来源由调用方直接组装，详细处理原因尚未采集。'));
-      for(const step of d.manifest.steps||[])h.append(E('div','step',step.kind==='request_preflight'?'请求预算检查 · '+step.guard_tokens+' / '+step.input_budget+' tokens · '+(step.passed?'通过':'超限'):(step.kind==='context_build'?'上下文组装':'请求投影')+' · '+step.input_count+' 条输入 → '+step.output_count+' 条输出'));
-      const table=E('table','data-table'),header=E('tr');
-      for(const label of ['位置','来源','转换 / 原因'])header.append(E('th','',label));
-      table.append(header);
-      for(const row of d.manifest.messages||[]){
-        const tr=E('tr');
-        tr.append(E('td','',row.index+1),E('td','',M.sources[row.source]||row.source),E('td','',(row.transform||'保留')+' / '+row.reason));
-        table.append(tr);
-        if(Object.keys(row.references||{
-        }
-        ).length){
-          const refs=E('tr'),cell=E('td','muted',pretty(row.references));
-          cell.colSpan=3;
-          refs.append(cell);
-          table.append(refs);
-        }
-      }
-      const wrap=E('div','table-wrap');
-      wrap.append(table);
-      h.append(wrap);
-    }
-    else{
-      const captions={
-        response:'模型公开响应',tools:'本次工具 schema',options:'模型配置与请求选项'
-      }
-      ,body=E('pre','code','读取中…'),actions=E('div','message-actions');
-      h.append(E('h3','inspector-heading',captions[S.tab]),body,actions);
-      textPage(body,actions,'/api/part',{
-        thread_id:d.thread_id,call_id:d.call_id,part:S.tab
-      }
-      );
+    const status=d.finish?.status;
+    $('detail-state').textContent=status==='succeeded'?'已返回':status==='failed'?'调用失败':status==='cancelled'?'已中断':'等待返回';
+    return window.ConsoleDetails.render(host,d,api,valid);
+  }
+  function page(name){
+    for(const id of ['observe','compare','graph']){
+      $(id+'-view').hidden=id!==name;
+      if(id===name)$(id+'-tab').classList.add('active');else $(id+'-tab').classList.remove('active');
     }
   }
   async function compare(){
     if(!S.demo)S.readMode='manual';
     S.compareEpoch=(S.compareEpoch||0)+1;
     const epoch=S.compareEpoch;
-    $('observe-view').hidden=true;
-    $('compare-view').hidden=false;
-    $('observe-tab').classList.remove('active');
-    $('compare-tab').classList.add('active');
+    page('compare');
     const controls=$('compare-controls');
     controls.replaceChildren();
     const sides=[];
@@ -692,7 +529,6 @@
   });
   $('follow').addEventListener('change',()=>{if($('follow').checked)$('timeline').scrollTop=$('timeline').scrollHeight;});
   $('search').addEventListener('input',()=>{S.search=$('search').value;renderTimeline();});
-  $('clear-node').addEventListener('click',()=>{S.node=null;graph();renderTimeline();});
   $('more-events').addEventListener('click',()=>timeline());
   $('more-tasks').addEventListener('click',()=>tasks(true).catch(e=>error(e.message)));
   $('refresh').addEventListener('click',async()=>{
@@ -708,10 +544,9 @@
     }catch(e){error(e.message);}
   });
   $('compare-tab').addEventListener('click',()=>compare());
-  $('observe-tab').addEventListener('click',()=>{
-    $('observe-view').hidden=false;$('compare-view').hidden=true;
-    $('observe-tab').classList.add('active');$('compare-tab').classList.remove('active');
-  });
+  $('observe-tab').addEventListener('click',()=>page('observe'));
+  $('graph-tab').addEventListener('click',()=>page('graph'));
+  $('close-source').addEventListener('click',()=>window.ConsoleDetails.closeSource());
 
   async function start(){
     filters();

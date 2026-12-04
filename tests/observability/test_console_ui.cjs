@@ -32,43 +32,133 @@ async function harness(settings={}){
       if(!settings.real)throw Error('network forbidden');
       const url=new URL(target,'http://127.0.0.1:8787'),p=Object.fromEntries(url.searchParams);requests.push({route:url.pathname,...p,method:options.method||'GET',body:options.body,headers:options.headers});
       const data=context.RUN_DEMO,t=p.thread_id,c=data.calls[p.call_id];let result;
+      if(settings.respond){const response=await settings.respond(url.pathname,p,data);if(response!==undefined)return {ok:true,json:async()=>structuredClone(response)};}
       if(url.pathname==='/api/info')result={demo:false,services:{agent:{pid:4101,alive:!!active}},active_task:typeof active==='function'?active(data):active||null,...settings.control};
       else if(url.pathname.startsWith('/api/control/')){if(settings.command)return settings.command(url.pathname,options);result={phase:'starting',run_busy:true,stop_busy:false};}
       else if(url.pathname==='/api/tasks')result={items:data.tasks,next_offset:null};
       else if(url.pathname==='/api/task')result={graph:data.graph,counts:{},coverage:'observed'};
       else if(url.pathname==='/api/timeline'){const events=[...data.timeline(t),...extraEvents];result={items:events.slice(Number(p.cursor)||0),cursor:String(events.length),has_more:false};}
       else if(url.pathname==='/api/calls')result={items:Object.values(data.calls).filter(c=>c.thread_id===t).map(c=>c.start),next_after:null};
-      else if(url.pathname==='/api/call')result=c;
+      else if(url.pathname==='/api/call'){const offset=Number(p.offset)||0;result={...c,messages:c.messages.slice(offset,offset+20),next_offset:offset+20<c.messages.length?offset+20:null};}
+      else if(url.pathname==='/api/part'){
+        const content=p.part==='message'?{type:c.messages[p.index].role,data:{content:c.messages[p.index].fullText||c.messages[p.index].text,additional_kwargs:{fixture_protocol:'must not display'}}}:p.part==='tools'?data.tools:{type:'ai',data:{content:'Synthetic public model response',tool_calls:[],response_metadata:{fixture_protocol:'must not display'}}};
+        const text=JSON.stringify(content),offset=Number(p.offset)||0,size=settings.chunkSize||20000;result={text:text.slice(offset,offset+size),next_offset:offset+size<text.length?offset+size:null};
+      }
+      else if(url.pathname==='/api/call-tools')result={items:[],next_offset:null,state:'recorded'};
+      else if(url.pathname==='/api/tool')result={name:'fixture_lookup',args:{value:1},text:'Synthetic tool result',next_offset:null,available:true,state:'success'};
+      else if(url.pathname==='/api/source')result=!p.path?{items:[{path:'0',reference:{message_id:'fixture-original'}}],next_offset:null}:{state:'available',text:'Synthetic original source paragraph',next_offset:null,sources:[],next_sources_offset:null,reference:{message_id:'fixture-original'},role:'human'};
       else result={text:'synthetic fixture',next_offset:null};
       return {ok:true,json:async()=>structuredClone(result)};
     }};context.window=context;
   vm.createContext(context);
-  for(const name of ['model.js','demo.js','app.js']){const source=fs.readFileSync(path.join(root,name),'utf8');assert.ok(!source.includes('.innerHTML'),name+' must render record content as text');vm.runInContext(source,context,{filename:name});}
+  for(const name of ['model.js','demo.js','detail.js','app.js']){if(name==='app.js'&&settings.prepare)settings.prepare(context.RUN_DEMO);const source=fs.readFileSync(path.join(root,name),'utf8');assert.ok(!source.includes('.innerHTML'),name+' must render record content as text');vm.runInContext(source,context,{filename:name});}
   await flush();
   return {context,nodes,get:id=>nodes.get(id),requests,setActive:value=>{active=value;},addEvent:value=>extraEvents.push(value),tick:async()=>{for(const fn of intervals)await fn();await flush();}};
 }
 async function flush(){await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));}
 function find(node,text){const found=node.all().find(n=>n.tagName==='BUTTON'&&n.textContent.includes(text));assert.ok(found,'button '+text);return found;}
 
-test('demo loads without network and graph filters the actual execution timeline',async()=>{
+test('home has only two timeline kinds, retains statistics and reserves a separate graph page',async()=>{
   const h=await harness();assert.equal(h.get('services').children.length,3);
-  assert.match(h.get('detail').textContent,/最终请求/);
+  assert.match(h.get('detail').textContent,/完整上下文已加载/);
+  assert.ok(!h.nodes.has('graph'));assert.equal(h.get('filters').children.length,3);
+  assert.ok(!/节点开始|恢复点|上下文压缩|模型返回/.test(h.get('timeline').textContent));
+  assert.match(h.get('metrics').textContent,/模型调用/);
   const before=h.get('timeline').children.length;
-  const tool=h.get('graph').all().find(n=>n.tagName==='BUTTON'&&n.textContent.includes('tool'));
-  await tool.click();assert.ok(h.get('timeline').children.length<before);
-  assert.match(h.get('timeline').textContent,/工具结果/);
-  await h.get('clear-node').click();assert.equal(h.get('timeline').children.length,before);
+  await find(h.get('filters'),'工具调用').click();assert.equal(h.get('timeline').children.length,1);
+  await find(h.get('filters'),'全部').click();assert.equal(h.get('timeline').children.length,before);
+  await h.get('graph-tab').click();assert.equal(h.get('observe-view').hidden,true);assert.equal(h.get('graph-view').hidden,false);
+  assert.match(h.get('graph-view').textContent||fs.readFileSync(path.join(root,'index.html'),'utf8'),/后续用于多任务/);
+  await h.get('observe-tab').click();assert.equal(h.get('graph-view').hidden,true);
 });
 
-test('tool results, source manifest, response and full message inspect existing synthetic data',async()=>{
-  const h=await harness();await find(h.get('timeline'),'工具结果').click();await flush();
+test('detail shows body, model response, tools, metrics and readable source without protocol JSON',async()=>{
+  const h=await harness();await find(h.get('timeline'),'工具调用').click();await flush();
   assert.match(h.get('detail').textContent,/SAMPLE-017/);assert.match(h.get('detail').textContent,/available/);
-  await find(h.get('timeline'),'模型请求').click();await flush();
-  await find(h.get('detail-tabs'),'组装来源').click();assert.match(h.get('detail').textContent,/上下文组装/);
-  await find(h.get('detail-tabs'),'响应').click();await flush();assert.match(h.get('detail').textContent,/已确认 SAMPLE-017/);
-  await find(h.get('detail-tabs'),'工具 schema').click();await flush();assert.match(h.get('detail').textContent,/fixture_lookup/);
-  await find(h.get('detail-tabs'),'上下文').click();await find(h.get('detail'),'展开完整').click();await flush();
-  assert.match(h.get('detail').textContent,/"type": "system"/);
+  await find(h.get('timeline'),'上下文发送').click();await flush();
+  const text=h.get('detail').textContent;
+  for(const label of ['1 · 发送给模型','2 · 模型返回','3 · 本次工具调用与结果','4 · Token 与缓存'])assert.ok(text.includes(label));
+  assert.match(text,/fixture_lookup/);assert.ok(!/\"type\":|additional_kwargs|response_metadata|input_count_method/.test(text));
+  const entries=h.get('timeline').all().filter(n=>n.tagName==='BUTTON'&&n.textContent.includes('上下文发送'));
+  await entries.at(-1).click();await flush();
+  await find(h.get('detail'),'查看本次历史摘要的来源').click();await flush();
+  await find(h.get('source-content'),'查看来源').click();await flush();
+  assert.match(h.get('source-content').textContent,/title 为/);
+  await h.get('close-source').click();assert.equal(h.get('source-panel').hidden,true);
+});
+
+test('complete context automatically loads more than twenty messages and the full long body',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),chunkSize:1000,
+    prepare:data=>{const d=data.calls['demo-call-after'];d.messages=Array.from({length:27},(_,index)=>({index,role:'human',text:'SHORT_PREVIEW',state:'available',fullText:index===25?'Synthetic paragraph '.repeat(1700)+'END_OF_LONG_BODY':'Complete synthetic message '+index}));d.message_count=27;}});
+  assert.match(h.get('detail').textContent,/完整上下文已加载 · 27 条消息/);
+  assert.match(h.get('detail').textContent,/END_OF_LONG_BODY/);
+  assert.match(h.get('detail').textContent,/Complete synthetic message 26/);
+  assert.ok(!/SHORT_PREVIEW|fixture_protocol|additional_kwargs|response_metadata/.test(h.get('detail').textContent));
+  assert.ok(h.requests.some(r=>r.route==='/api/call'&&r.offset==='20'));
+  assert.ok(h.requests.some(r=>r.route==='/api/part'&&Number(r.offset)>20000));
+});
+
+test('zero usage remains zero and absent cache metrics stay unknown',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),prepare:data=>{
+    data.calls['demo-call-after'].finish.usage={input_tokens:10,output_tokens:0,cache_read:0,cache_hit_rate:0};
+  }});
+  const stats=h.get('detail').querySelector('.call-statistics');assert.equal(stats.children.length,5);
+  assert.match(stats.textContent,/输出 Token0/);assert.match(stats.textContent,/缓存命中率0.0%/);
+  const other=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),prepare:data=>{data.calls['demo-call-after'].finish.usage={input_tokens:10};}});
+  assert.match(other.get('detail').querySelector('.call-statistics').textContent,/缓存命中率未提供/);
+});
+
+test('late context pages cannot overwrite a newly selected tool',async()=>{
+  let release;
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),respond:(route,p)=>{
+    if(route==='/api/part'&&p.part==='message'&&p.index==='0')return new Promise(resolve=>{release=()=>resolve({text:JSON.stringify({type:'human',data:{content:'STALE_CONTEXT_BODY'}}),next_offset:null});});
+  }});
+  await find(h.get('timeline'),'工具调用').click();await flush();release();await flush();
+  assert.match(h.get('detail').textContent,/Synthetic tool result/);
+  assert.ok(!h.get('detail').textContent.includes('STALE_CONTEXT_BODY'));
+  assert.ok(!h.requests.some(r=>r.route==='/api/part'&&r.part==='message'&&r.index==='1'));
+});
+
+test('source panel opens only on request and a missing source is explicit',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),respond:(route,p)=>{
+    if(route==='/api/source'&&p.path)return {state:'missing',reason:'not_found',reference:{message_id:'fixture-original'},text:'来源不可读取。',next_offset:null};
+  }});
+  assert.ok(!h.requests.some(r=>r.route==='/api/source'));
+  await find(h.get('detail'),'查看本次历史摘要的来源').click();await flush();
+  await find(h.get('source-content'),'查看来源').click();await flush();
+  assert.match(h.get('source-content').textContent,/来源不可读取/);
+  h.get('task-select').value='demo-run-baseline';
+  const switching=h.get('task-select').listeners.change();
+  assert.equal(h.get('source-panel').hidden,true,'task switch must close the old source immediately');
+  await switching;
+});
+
+test('model return and later tool events refresh results without rereading the context',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),prepare:data=>{data.calls['demo-call-after'].finish=null;}});
+  assert.match(h.get('detail').textContent,/尚无已记录的模型返回/);
+  const requestsBefore=h.requests.filter(r=>r.route==='/api/part'&&r.part==='message').length;
+  const firstCard=h.get('detail').all().find(n=>n.className==='message-card');h.get('detail').scrollTop=130;
+  h.context.RUN_DEMO.calls['demo-call-after'].finish={response_ref:'fixture-response',status:'succeeded',usage:{input_tokens:10,output_tokens:2},elapsed_ms:20};
+  h.addEvent({id:'fixture-finish',kind:'model_call_finished',created_at:'2026-12-04T10:00:00Z',metadata:{call_id:'demo-call-after'}});
+  await h.tick();await flush();
+  assert.match(h.get('detail').textContent,/Synthetic public model response/);
+  h.addEvent({id:'fixture-result',kind:'tool_result',created_at:'2026-12-04T10:00:01Z',metadata:{tool_call_id:'demo-tool-01'}});
+  await h.tick();await flush();
+  assert.equal(h.requests.filter(r=>r.route==='/api/part'&&r.part==='message').length,requestsBefore);
+  assert.equal(h.get('detail').all().find(n=>n.className==='message-card'),firstCard);
+  assert.equal(h.get('detail').scrollTop,130);
+});
+
+test('missing messages and invalid body cursors are never labelled complete',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),prepare:data=>{data.calls['demo-call-after'].messages[1].state='missing';}});
+  assert.match(h.get('detail').textContent,/当前上下文不完整/);
+  assert.match(h.get('detail').textContent,/消息 2 不可读取/);
+  assert.match(h.get('detail').textContent,/Synthetic public model response/);
+  const bad=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),respond:(route,p)=>{
+    if(route==='/api/part'&&p.part==='message')return {text:'incomplete',next_offset:0};
+  }});
+  assert.match(bad.get('detail').textContent,/上下文未加载完整/);
+  assert.ok(!bad.get('detail').textContent.includes('完整上下文已加载'));
 });
 
 test('comparison supports two calls and a second task',async()=>{
@@ -142,7 +232,7 @@ test('polling preserves an operator scroll position and keeps reading live event
   assert.equal(list.scrollTop,120,'polling must not pull the operator back to the bottom');
   assert.ok(h.requests.filter(r=>r.route==='/api/timeline').length>before,'scroll-follow must not disable live data polling');
   assert.equal(h.get('follow').checked,false);
-  h.addEvent({id:'fixture-new',kind:'node_started',node_execution_id:'node-new',created_at:'2026-12-04T10:00:00Z',metadata:{node:'new_fixture'}});
+  h.addEvent({id:'fixture-new',kind:'model_call_started',created_at:'2026-12-04T10:00:00Z',metadata:{stage:'new_fixture',call_id:'fixture-new-call'}});
   await h.tick();assert.equal(list.scrollTop,120,'a DOM rebuild for new records must preserve the viewport');
   assert.match(list.textContent,/new_fixture/);
 });
