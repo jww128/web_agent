@@ -13,7 +13,7 @@ class Element {
   set value(value){this._value=String(value);}
   get value(){return this._value||(this.tagName==='SELECT'?this.children[0]?.value||'':'');}
   append(...items){for(const item of items){const n=typeof item==='string'?Object.assign(new Element('#text'),{_text:item}):item;n.parentElement=this;this.children.push(n);}}
-  replaceChildren(...items){this.children=[];this._text='';if(this.tagName==='SELECT')this._value='';this.append(...items);}
+  replaceChildren(...items){this.children=[];this._text='';this.scrollTop=0;if(this.tagName==='SELECT')this._value='';this.append(...items);}
   setAttribute(key,value){this.attributes[key]=String(value);if(key==='class')this.className=String(value);}
   addEventListener(name,fn){this.listeners[name]=fn;}
   querySelector(selector){return this.all().find(n=>selector.startsWith('.')?n.className.split(' ').includes(selector.slice(1)):n.tagName===selector.toUpperCase())||null;}
@@ -22,15 +22,29 @@ class Element {
   async click(){await this.listeners.click?.();}
 }
 
-async function harness(){
+async function harness(settings={}){
   const html=fs.readFileSync(path.join(root,'index.html'),'utf8'),nodes=new Map();
   for(const match of html.matchAll(/<(\w+)\b([^>]*\bid="([^"]+)"[^>]*)>/g)){const n=new Element(match[1]);n.hidden=/\bhidden\b/.test(match[2]);n.checked=/\bchecked\b/.test(match[2]);nodes.set(match[3],n);}
   const document={getElementById:id=>{assert.ok(nodes.has(id),id);return nodes.get(id);},createElement:tag=>new Element(tag),createTextNode:text=>Object.assign(new Element('#text'),{_text:String(text)}),createElementNS:(ns,tag)=>Object.assign(new Element(tag),{namespaceURI:ns}),visibilityState:'visible'};
-  const context={document,location:{protocol:'file:',search:''},URLSearchParams,structuredClone,console,setInterval:()=>1,fetch:()=>{throw Error('network forbidden');}};context.window=context;
+  const requests=[],intervals=[],extraEvents=[];let active=settings.active;
+  const context={document,location:{protocol:settings.real?'http:':'file:',search:''},URLSearchParams,structuredClone,console,
+    setInterval:fn=>intervals.push(fn),fetch:async target=>{
+      if(!settings.real)throw Error('network forbidden');
+      const url=new URL(target,'http://127.0.0.1:8787'),p=Object.fromEntries(url.searchParams);requests.push({route:url.pathname,...p});
+      const data=context.RUN_DEMO,t=p.thread_id,c=data.calls[p.call_id];let result;
+      if(url.pathname==='/api/info')result={demo:false,services:{agent:{pid:4101,alive:!!active}},active_task:typeof active==='function'?active(data):active||null};
+      else if(url.pathname==='/api/tasks')result={items:data.tasks,next_offset:null};
+      else if(url.pathname==='/api/task')result={graph:data.graph,counts:{},coverage:'observed'};
+      else if(url.pathname==='/api/timeline'){const events=[...data.timeline(t),...extraEvents];result={items:events.slice(Number(p.cursor)||0),cursor:String(events.length),has_more:false};}
+      else if(url.pathname==='/api/calls')result={items:Object.values(data.calls).filter(c=>c.thread_id===t).map(c=>c.start),next_after:null};
+      else if(url.pathname==='/api/call')result=c;
+      else result={text:'synthetic fixture',next_offset:null};
+      return {ok:true,json:async()=>structuredClone(result)};
+    }};context.window=context;
   vm.createContext(context);
   for(const name of ['model.js','demo.js','app.js']){const source=fs.readFileSync(path.join(root,name),'utf8');assert.ok(!source.includes('.innerHTML'),name+' must render record content as text');vm.runInContext(source,context,{filename:name});}
   await flush();
-  return {context,nodes,get:id=>nodes.get(id)};
+  return {context,nodes,get:id=>nodes.get(id),requests,setActive:value=>{active=value;},addEvent:value=>extraEvents.push(value),tick:async()=>{for(const fn of intervals)await fn();await flush();}};
 }
 async function flush(){await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));}
 function find(node,text){const found=node.all().find(n=>n.tagName==='BUTTON'&&n.textContent.includes(text));assert.ok(found,'button '+text);return found;}
@@ -76,4 +90,58 @@ test('CSS has no external assets and HTML uses accessible local-only controls',(
   const css=fs.readFileSync(path.join(root,'app.css'),'utf8'),html=fs.readFileSync(path.join(root,'index.html'),'utf8');
   assert.ok(!/url\(\s*["']?https?:|@import\s+["']https?:/.test(css));assert.ok(!/src="https?:/.test(html));
   assert.match(html,/aria-label="选择任务"/);assert.match(html,/role="alert"/);
+});
+
+test('polling preserves an operator scroll position and keeps reading live events',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'})});
+  const list=h.get('timeline');list.scrollHeight=1000;list.clientHeight=300;list.scrollTop=120;
+  await list.listeners.scroll?.();
+  const before=h.requests.filter(r=>r.route==='/api/timeline').length;
+  await h.tick();
+  assert.equal(list.scrollTop,120,'polling must not pull the operator back to the bottom');
+  assert.ok(h.requests.filter(r=>r.route==='/api/timeline').length>before,'scroll-follow must not disable live data polling');
+  assert.equal(h.get('follow').checked,false);
+  h.addEvent({id:'fixture-new',kind:'node_started',node_execution_id:'node-new',created_at:'2026-12-04T10:00:00Z',metadata:{node:'new_fixture'}});
+  await h.tick();assert.equal(list.scrollTop,120,'a DOM rebuild for new records must preserve the viewport');
+  assert.match(list.textContent,/new_fixture/);
+});
+
+test('startup with no running Agent reads no task history until explicitly selected',async()=>{
+  const h=await harness({real:true,active:null});
+  assert.deepEqual(h.requests.filter(r=>r.route!=='/api/info'),[],'default startup must not enumerate or read historical records');
+  await h.get('history-tasks').click();await flush();
+  assert.ok(h.requests.some(r=>r.route==='/api/tasks'));
+  assert.ok(!h.requests.some(r=>r.route==='/api/task'));
+  h.get('task-select').value='demo-run-baseline';await h.get('task-select').listeners.change();await flush();
+  assert.ok(h.requests.some(r=>r.route==='/api/task'&&r.thread_id==='demo-run-baseline'));
+  const before=h.requests.length;await h.tick();
+  assert.ok(h.requests.slice(before).every(r=>r.route==='/api/info'),'manual historical view must not auto-poll task data');
+});
+
+test('automatic view uses the exact running task rather than the newest historical entry',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[1].thread_id,run_id:'fixture-live'})});
+  const reads=h.requests.filter(r=>['/api/task','/api/timeline','/api/call'].includes(r.route));
+  assert.ok(reads.length>0);assert.ok(reads.every(r=>r.thread_id==='demo-run-baseline'));
+  assert.ok(!h.requests.some(r=>r.route==='/api/tasks'));
+  h.setActive(null);const before=h.requests.length;await h.tick();
+  assert.ok(h.requests.slice(before).every(r=>r.route==='/api/info'),'finished task must stop auto-reading immediately');
+  assert.match(h.get('timeline').textContent,/等待当前运行任务/);
+});
+
+test('re-enabling follow explicitly returns to the bottom',async()=>{
+  const h=await harness(),list=h.get('timeline');
+  list.scrollHeight=1000;list.clientHeight=300;list.scrollTop=120;
+  list.listeners.scroll();assert.equal(h.get('follow').checked,false);
+  h.get('follow').checked=true;h.get('follow').listeners.change();
+  assert.equal(list.scrollTop,1000);
+});
+
+test('a manually selected task stays pinned when the running Agent changes',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'})});
+  await h.get('history-tasks').click();
+  h.get('task-select').value='demo-run-baseline';await h.get('task-select').listeners.change();await flush();
+  const before=h.requests.length;
+  h.setActive({thread_id:'fixture-new-agent-task',run_id:'fixture-new-run'});await h.tick();
+  assert.ok(h.requests.slice(before).every(r=>r.route==='/api/info'));
+  assert.equal(h.get('task-select').value,'demo-run-baseline');
 });

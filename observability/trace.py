@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import logging
+import os
 import time
 import uuid
 
@@ -19,10 +20,22 @@ from langchain_core.runnables import RunnableLambda
 from web_agent.shared.message_privacy import without_reasoning, without_unparsed_tool_calls
 from web_agent.domain.history import _reference as history_reference
 from web_agent.storage.trace import TraceStore
+from web_agent.storage.active_run import SESSION_ENV, publish_active, finish_active
 
 
 _active = ContextVar("web_agent_observation", default=None)
 log = logging.getLogger(__name__)
+
+
+def note_terminal_commit(thread_id, next_node):
+    span = _active.get()
+    if span is None or next_node is not None or span.thread_id != thread_id:
+        return
+    try:
+        finish_active(span.recorder.events.database_path.parent, span.recorder.session_id,
+                      thread_id=thread_id, run_id=span.run_id)
+    except Exception as exc:
+        span.recorder.failed_observation(exc)
 
 
 @dataclass
@@ -188,6 +201,7 @@ class TraceRecorder:
         self.started = set()
         self.dropped = 0
         self.graph = {}
+        self.session_id = os.environ.get(SESSION_ENV)
 
     def failed_observation(self, exc):
         self.dropped += 1
@@ -220,6 +234,10 @@ class TraceRecorder:
             clock = time.perf_counter()
             if thread_id not in self.started:
                 self.started.add(thread_id)
+                try:
+                    publish_active(self.events.database_path.parent, self.session_id, thread_id, self.run_id)
+                except Exception as exc:
+                    self.failed_observation(exc)
                 self.emit(span, "run_started", {"graph": self.graph})
             metadata = state if isinstance(state, Mapping) else {}
             self.emit(span, "node_started", {"node": name, "epoch": metadata.get("epoch"),

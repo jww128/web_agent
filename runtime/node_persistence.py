@@ -12,6 +12,7 @@ from web_agent.observability.graph_events import NodeOutputRecorder
 from web_agent.domain.state import State
 from web_agent.runtime.state_projector import StateProjector
 from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.observability.trace import note_terminal_commit
 
 NextNodeResolver:TypeAlias=Callable[
     [State],
@@ -157,4 +158,5 @@ class NodePersistence:
             round_snapshot_pending=round_snapshot_pending,
         )
 
+        note_terminal_commit(thread_id, next_node)
         return normalized_update

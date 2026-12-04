@@ -25,6 +25,14 @@ from web_agent.storage.history.archive import _HistoryArchiveStore
 from web_agent.storage.history.codec import _HistoryMessageCodec
 from web_agent.storage.read_only import ReadOnlyEvents, read_connection
 from web_agent.storage.trace import TraceStore
+from web_agent.storage.active_run import publish_active, read_active, finish_active, SESSION_ENV
+from web_agent.app.launcher.state import StateStore
+from web_agent.storage.checkpoint import CheckpointStore
+from web_agent.storage.context_snapshot import ContextSnapshotStore
+from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
+from web_agent.runtime.state_projector import StateProjector
+from web_agent.observability.graph_events import NodeOutputRecorder
+from web_agent.domain.state import make_initial_state
 
 
 def components(tmp_path):
@@ -332,3 +340,91 @@ def test_missing_history_source_never_becomes_a_different_final_request(tmp_path
     source = events.load_content(archive)["entries"][0]["body_ref"][7:]
     (tmp_path / "blobs" / source[:2] / source[2:]).unlink()
     assert view.call("fixture-task", identity)["messages"][2]["state"] == "missing"
+
+
+def test_active_marker_lifecycle_and_missing_marker_have_no_history_fallback(tmp_path):
+    directory=tmp_path / "marker"
+    assert read_active(directory) is None and not directory.exists()
+    assert publish_active(directory, None, "fixture", "run", pid=900) is False
+    assert not directory.exists()
+    assert publish_active(directory, "a"*32, "fixture", "run", pid=900)
+    assert read_active(directory)["status"] == "running"
+    assert not finish_active(directory, "b"*32, pid=900)
+    assert not finish_active(directory, "a"*32, pid=901)
+    assert not finish_active(directory, "a"*32, run_id="other", pid=900)
+    assert read_active(directory)["status"] == "running"
+    assert finish_active(directory, "a"*32, run_id="run", pid=900)
+    assert read_active(directory)["status"] == "finished"
+
+
+@pytest.mark.parametrize("case", ["current", "dead", "unverified", "session_changed", "pid_changed", "finished", "legacy"])
+def test_current_task_requires_live_identity_and_exact_session_without_history_reads(tmp_path, case):
+    runtime=tmp_path / "runtime"
+    registry=StateStore(tmp_path / "services")
+    state=registry.load()
+    state["services"]["agent"]={"identity":{"pid":900,"created":"fixture-created","executable":"fixture-python"},"session_id":"a"*32}
+    if case=="legacy":
+        state["services"]["agent"].pop("session_id")
+    registry.save(state)
+    publish_active(runtime, "b"*32 if case=="session_changed" else "a"*32, "fixture-current", "fixture-run", pid=901 if case=="pid_changed" else 900)
+    if case=="finished":
+        finish_active(runtime,"a"*32,pid=900)
+    class SpyView:
+        events=SimpleNamespace(database_path=runtime / "events.sqlite3")
+        def tasks(self,*args):
+            pytest.fail("current-task discovery scanned history")
+        def task(self,*args):
+            pytest.fail("current-task discovery loaded task contents")
+    liveness=lambda identity:False if case=="dead" else None if case=="unverified" else True
+    app=ConsoleApp(view=SpyView(),state_directory=registry.directory,liveness=liveness)
+    info=app.info()
+    assert (info["active_task"] is not None) is (case=="current")
+    if case=="current":
+        assert info["active_task"]=={"thread_id":"fixture-current","run_id":"fixture-run","pid":900}
+    assert not (runtime / "events.sqlite3").exists()
+
+
+def test_live_request_guard_refuses_finished_or_replaced_task_before_reading_body(tmp_path):
+    runtime=tmp_path / "runtime";registry=StateStore(tmp_path / "services")
+    state=registry.load();state["services"]["agent"]={"identity":{"pid":900,"created":"fixture","executable":"fixture"},"session_id":"a"*32};registry.save(state)
+    publish_active(runtime,"a"*32,"fixture-current","fixture-run",pid=900)
+    reads=[]
+    class View:
+        events=SimpleNamespace(database_path=runtime / "events.sqlite3")
+        def task(self,thread):
+            reads.append(thread);return {}
+    app=ConsoleApp(view=View(),state_directory=registry.directory,liveness=lambda identity:True)
+    headers={"Host":"127.0.0.1:8787"}
+    assert app.request("GET","/api/task?thread_id=old-task&live_run_id=fixture-run",headers)[0]==404
+    assert reads==[]
+    assert app.request("GET","/api/task?thread_id=fixture-current&live_run_id=fixture-run",headers)[0]==200
+    finish_active(runtime,"a"*32,pid=900)
+    assert app.request("GET","/api/task?thread_id=fixture-current&live_run_id=fixture-run",headers)[0]==404
+    assert reads==["fixture-current"]
+    assert app.request("GET","/api/task?thread_id=explicit-history",headers)[0]==200
+    assert reads[-1]=="explicit-history"
+
+
+@pytest.mark.parametrize("next_node", [None, "fixture-next"])
+def test_terminal_checkpoint_closes_only_its_own_running_marker(tmp_path, monkeypatch, next_node):
+    monkeypatch.setenv(SESSION_ENV,"a"*32)
+    events,view=components(tmp_path)
+    persistence=NodePersistence(NodeOutputRecorder(EventRecorder(events)),StateProjector(),CheckpointStore(events),ContextSnapshotStore(events.blob_store))
+    recorder=TraceRecorder(events)
+    state=make_initial_state(target="fixture",goal="synthetic",messages=[SystemMessage(id="s",content="Synthetic system"),HumanMessage(id="u",content="Synthetic input")])
+    def commit(state):
+        assert read_active(tmp_path)["status"]=="running"
+        return persistence.commit(thread_id="fixture",node_name="fixture",state_before=state,update={"success":True},next_node_resolver=fixed_next_node(next_node))
+    recorder.wrap("fixture",RunnableLambda(commit)).invoke(state,{"configurable":{"thread_id":"fixture"}})
+    assert read_active(tmp_path)["status"]==("finished" if next_node is None else "running")
+
+
+def test_worker_exit_clears_its_marker_without_stopping_other_processes(tmp_path,monkeypatch):
+    from web_agent.app.launcher import agent_worker
+    monkeypatch.setenv(SESSION_ENV,"a"*32)
+    publish_active(tmp_path,"a"*32,"fixture","run")
+    monkeypatch.setattr("web_agent.app.paths.DEFAULT_PATHS",SimpleNamespace(runtime_directory=tmp_path))
+    monkeypatch.setattr("web_agent.app.launcher.windows.NativeWindows",lambda:SimpleNamespace(listen_for_interrupt=lambda:None))
+    monkeypatch.setattr("web_agent.app.cli.main",lambda:0)
+    assert agent_worker.main()==0
+    assert read_active(tmp_path)["status"]=="finished"

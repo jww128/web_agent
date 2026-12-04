@@ -1045,3 +1045,5 @@ footer{
 .event-meta,.event-time,.section-kicker,.node-id,.source-chip{
   font-size:.75rem
 }
+
+.task-picker{flex-wrap:wrap}

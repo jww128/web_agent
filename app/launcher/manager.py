@@ -97,9 +97,10 @@ class Launcher:
                                            self.store.directory, env={
                     "WEB_AGENT_RAG_ENABLED": "true" if rag_enabled else "false",
                     "WEB_AGENT_RAG_ENDPOINT": self.config.rag_url,
+                    "WEB_AGENT_LAUNCH_SESSION": token,
                 })
                 # Task arguments stay in the original Agent path, not in this registry.
-                state["services"]["agent"] = {"identity": agent.as_dict(), "adopted": False}
+                state["services"]["agent"] = {"identity": agent.as_dict(), "adopted": False, "session_id": token}
                 self.store.save(state)
             self.report(f"agent: started process {agent.pid}; dependencies stay running until stop")
             while self.backend.alive(agent):

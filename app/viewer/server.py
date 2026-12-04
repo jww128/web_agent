@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from web_agent.app.launcher.state import StateStore
 from web_agent.app.paths import DEFAULT_PATHS
 from web_agent.observability.view import RunView, integer
+from web_agent.storage.active_run import read_active
 
 
 STATIC = Path(__file__).parent / "static"
@@ -24,11 +25,11 @@ class ConsoleApp:
         self.liveness = liveness
         self.demo, self.port = demo, port
 
-    def services(self):
+    def services(self, state=None):
         if self.demo or self.state_directory is None:
             return {}
         from web_agent.app.launcher.config import ProcessIdentity
-        state = StateStore(self.state_directory).load()  # load does not acquire/create a lock or file.
+        state = state if state is not None else StateStore(self.state_directory).load()
         result = {}
         for name, record in state["services"].items():
             alive = None
@@ -40,6 +41,23 @@ class ConsoleApp:
             result[name] = {"pid": record["identity"]["pid"], "alive": alive, "adopted": record.get("adopted", False)}
         return result
 
+    def info(self):
+        state = None
+        if not self.demo and self.state_directory is not None:
+            state = StateStore(self.state_directory).load()
+        services = self.services(state)
+        active = None
+        record = state["services"].get("agent") if state else None
+        if (record and services.get("agent", {}).get("alive") is True
+                and record.get("session_id") and self.view is not None):
+            marker = read_active(self.view.events.database_path.parent)
+            if (marker and marker["status"] == "running"
+                    and marker["session_id"] == record["session_id"]
+                    and marker["pid"] == record["identity"]["pid"]):
+                active = {key: marker[key] for key in ("thread_id", "run_id", "pid")}
+        return {"version": "6B", "demo": self.demo, "read_only": True,
+                "services": services, "active_task": active}
+
     def json_route(self, route, args):
         def value(name, default=None):
             values = args.get(name, [default])
@@ -47,12 +65,17 @@ class ConsoleApp:
                 raise ValueError("invalid query parameter")
             return values[0]
         if route == "/api/info":
-            return {"version": "6B", "demo": self.demo, "read_only": True, "services": self.services()}
+            return self.info()
         if self.demo or self.view is None:
             raise LookupError("demo data is provided by the static client")
         if route == "/api/tasks":
             return self.view.tasks(value("offset", "0"))
         thread = value("thread_id")
+        if "live_run_id" in args:
+            current = self.info()["active_task"]
+            if (current is None or current["thread_id"] != thread
+                    or current["run_id"] != value("live_run_id")):
+                raise LookupError("running task changed or ended")
         if route == "/api/task":
             return self.view.task(thread)
         if route == "/api/timeline":

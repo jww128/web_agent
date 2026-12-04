@@ -101,6 +101,7 @@ def test_run_orders_dependencies_forwards_arguments_and_retains_them(tmp_path, c
     assert [row[1] for row in spawns] == ["embedding", "rag", "agent"]
     assert spawns[-1][2][-2:] == ("--resume", "fixture-task")
     assert spawns[-1][3]["WEB_AGENT_RAG_ENABLED"] == "true"
+    assert spawns[-1][3]["WEB_AGENT_LAUNCH_SESSION"] == store.load()["services"]["agent"]["session_id"]
     assert [name for name, row in manager.status().items() if row["state"] == "running"] == ["embedding", "rag"]
     assert store.load()["run"] is None
     assert "--resume" not in (tmp_path / "state.json").read_text(encoding="utf-8")

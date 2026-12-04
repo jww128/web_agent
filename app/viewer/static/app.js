@@ -2,7 +2,7 @@
   'use strict';
   const M=window.ConsoleModel,D=window.RUN_DEMO,$=id=>document.getElementById(id);
   const S={
-    demo:location.protocol==='file:'||new URLSearchParams(location.search).get('demo')==='1',tasks:[],task:null,events:[],cursor:null,kind:'all',search:'',node:null,selected:null,detail:null,tab:'context',epoch:0,busy:false
+    demo:location.protocol==='file:'||new URLSearchParams(location.search).get('demo')==='1',tasks:[],task:null,events:[],cursor:null,kind:'all',search:'',node:null,selected:null,detail:null,tab:'context',epoch:0,busy:false,readMode:'live',active:null,liveRun:null
   }
   ;
   function E(tag,cls,content){
@@ -121,9 +121,12 @@
     }
     throw Error('未知演示路径');
   }
-  const api=async(route,p={
-  }
-  )=>S.demo?demo(route,p):fetchJSON(route,p);
+  const api=async(route,p={})=>{
+    if(S.demo)return demo(route,p);
+    if(S.readMode==='live'&&p.thread_id&&S.active?.thread_id===p.thread_id)p={...p,live_run_id:S.active.run_id};
+    return fetchJSON(route,p);
+  };
+
   function services(info){
     $('services').replaceChildren();
     for(const [id,name,subtitle] of [['agent','Agent','单任务执行进程'],['rag','RAG','本地检索进程'],['embedding','Embedding','本地向量模型进程']]){
@@ -137,56 +140,67 @@
     $('demo-link').href=S.demo?'?':'?demo=1';
     $('demo-link').textContent=S.demo?'连接本机记录':'查看演示';
   }
+  function availableTasks(){
+    const items=new Map(S.tasks.map(t=>[t.thread_id,t]));
+    if(S.active)items.set(S.active.thread_id,{thread_id:S.active.thread_id});
+    if(S.readMode==='manual'&&S.task&&!items.has(S.task))items.set(S.task,{thread_id:S.task});
+    return [...items.values()];
+  }
+  function taskOptions(){
+    $('task-select').replaceChildren(O('','手动选择任务后读取'),...availableTasks().map(t=>O(t.thread_id,t.thread_id+(t.thread_id===S.active?.thread_id?' · 当前运行':''))));
+    $('task-select').value=S.task||'';
+  }
   async function tasks(more=false){
-    const page=await api('/api/tasks',more?{
-      offset:S.nextTasks
-    }
-    :{
-    }
-    );
+    const page=await api('/api/tasks',more?{offset:S.nextTasks}:{});
     S.tasks=more?[...S.tasks,...page.items]:page.items;
     S.nextTasks=page.next_offset;
     $('more-tasks').hidden=page.next_offset===null;
-    $('task-select').replaceChildren(...S.tasks.map(t=>O(t.thread_id,t.thread_id)));
-    if(S.task)$('task-select').value=S.task;
-    if(!S.task&&S.tasks.length)await task(S.tasks[0].thread_id);
-    if(!S.tasks.length){
-      $('coverage').textContent='尚无可读取的任务。可切换演示查看界面；页面不会替你启动 Agent。';
-      empty($('timeline'),'暂无运行记录','运行 Agent 后刷新，或先查看合成演示。');
-    }
+    taskOptions();
+    if(S.demo&&!S.task&&S.tasks.length)await task(S.tasks[0].thread_id,'demo');
   }
-  async function task(id){
-    S.epoch++;
-    S.task=id;
-    S.events=[];
-    S.cursor=null;
-    S.node=null;
-    S.selected=null;
-    S.detail=null;
-    $('task-select').value=id;
-    error(null);
-    details();
+  function clearTask(message){
+    S.epoch++;S.task=null;S.liveRun=null;S.events=[];S.cursor=null;S.node=null;S.highlight=null;
+    S.selected=null;S.detail=null;S.info=null;S.more=false;
+    error(null);taskOptions();renderTimeline();graph();details();$('metrics').replaceChildren();
+    $('coverage').className='notice';$('coverage').textContent=message;
+    $('detail-state').textContent='等待选择';
+  }
+  async function current(info,force=false){
+    const previous=S.active;S.active=info.active_task||null;services(info);
+    if(previous?.thread_id!==S.active?.thread_id||previous?.run_id!==S.active?.run_id)taskOptions();
+    if(force)S.readMode='live';
+    if(S.readMode!=='live')return false;
+    if(!S.active){
+      const message=info.services?.agent?.alive?'运行进程尚未提供可验证的任务绑定。可手动选择任务读取；不会自动读取历史。':'当前没有已确认运行中的 Agent。历史任务仅在手动选择后读取。';
+      if(S.task||!S.emptyShown||$('coverage').textContent!==message){clearTask(message);S.emptyShown=true;}
+      return false;
+    }
+    S.emptyShown=false;
+    if(S.task!==S.active.thread_id||S.liveRun!==S.active.run_id||force){
+      await task(S.active.thread_id,'live');return true;
+    }
+    return false;
+  }
+  async function task(id,mode='manual'){
+    S.epoch++;S.readMode=mode;S.task=id;S.liveRun=mode==='live'?S.active?.run_id:null;
+    S.events=[];S.cursor=null;S.node=null;S.selected=null;S.detail=null;S.info=null;S.highlight=null;
+    $('task-select').value=id;$('timeline').scrollTop=0;
+    error(null);details();
     const epoch=S.epoch;
     try{
-      const info=await api('/api/task',{
-        thread_id:id
-      }
-      );
+      const info=await api('/api/task',{thread_id:id});
       if(epoch!==S.epoch)return;
-      S.info=info;
-      taskInfo();
-      await timeline();
-    }
-    catch(e){
-      error(e.message);
-    }
+      S.info=info;taskInfo();await timeline();
+    }catch(e){if(epoch===S.epoch)error(e.message);}
   }
+
   function taskInfo(){
     const i=S.info||{
     }
     ,notice=$('coverage');
     notice.className='notice'+(S.demo?' demo':i.health?' warning':'');
     notice.textContent=S.demo?'合成演示：字段读取、上下文压缩与两次调用对照。数据不来自实际任务。':i.health?'观测记录曾写入失败，记录可能不完整；缺失信息不会被推测补齐。':i.coverage==='legacy'?'历史记录模式：显示已有请求与结果，未采集的节点尝试和组装过程会明确标记。':'内容按已有规则过滤。未闭合记录保持未知；服务进程存活不代表健康检查通过。';
+    if(S.readMode==='manual'&&!S.demo)notice.textContent='手动读取 · 不自动刷新历史。'+notice.textContent;
     const c=i.counts||{
     }
     ;
@@ -282,7 +296,8 @@
       S.events.push(...p.items.filter(e=>!ids.has(e.id)));
       S.cursor=p.cursor;
       S.more=p.has_more;
-      renderTimeline(true);
+      $('more-events').hidden=!S.more;
+      if(p.items.length)renderTimeline(true);
       graph();
       const selectedCall=S.detail?.call_id;
       if(selectedCall&&p.items.some(e=>(e.kind==='model_call_finished'||e.kind==='model_link')&&(e.metadata?.call_id||e.call_id)===selectedCall)){
@@ -311,13 +326,13 @@
     const rows=M.visible(S.events,{
       kind:S.kind,node:S.node,search:S.search
     }
-    ),h=$('timeline');
+    ),h=$('timeline'),oldTop=h.scrollTop,nearBottom=h.scrollHeight-(h.clientHeight||0)-oldTop<=48;
     h.replaceChildren();
     $('timeline-total').textContent=rows.length;
     $('event-count').textContent='已读取 '+S.events.length+' 条记录';
     $('more-events').hidden=!S.more;
     if(!rows.length){
-      empty(h,'没有匹配的记录','调整节点、类型或搜索条件。');
+      empty(h,S.task?'没有匹配的记录':'等待当前运行任务',S.task?'调整节点、类型或搜索条件。':'历史任务只在手动选择后读取。');
       return;
     }
     for(const e of rows){
@@ -333,7 +348,8 @@
       n.setAttribute('aria-pressed',String(S.selected?.id===e.id));
       h.append(n);
     }
-    if(follow&&$('follow').checked)h.scrollTop=h.scrollHeight;
+    if(follow&&$('follow').checked&&nearBottom)h.scrollTop=h.scrollHeight;
+    else h.scrollTop=oldTop;
   }
   async function select(e){
     S.selected=e;
@@ -501,6 +517,7 @@
     }
   }
   async function compare(){
+    if(!S.demo)S.readMode='manual';
     S.compareEpoch=(S.compareEpoch||0)+1;
     const epoch=S.compareEpoch;
     $('observe-view').hidden=true;
@@ -514,8 +531,8 @@
       const box=E('div','compare-selector'),t=E('select'),c=E('select');
       t.setAttribute('aria-label',name+' 侧任务');
       c.setAttribute('aria-label',name+' 侧调用');
-      t.append(...S.tasks.map(task=>O(task.thread_id,task.thread_id)));
-      t.value=S.task;
+      t.append(O('','选择任务'),...availableTasks().map(task=>O(task.thread_id,task.thread_id)));
+      t.value=S.task||'';
       box.append(E('label','',name+' / 任务与调用'),t,c);
       controls.append(box);
       const side={
@@ -531,6 +548,7 @@
       c.addEventListener('change',()=>render());
     }
     async function choices(side,last=false){
+      if(!side.t.value){side.c.replaceChildren(O('','先选择任务'));return;}
       const t=side.t.value,p=await api('/api/calls',{
         thread_id:t
       }
@@ -617,78 +635,68 @@
       empty($('compare-content'),'无法读取调用',e.message);
     }
   }
-  $('task-select').addEventListener('change',()=>task($('task-select').value));
-  $('search').addEventListener('input',()=>{
-    S.search=$('search').value;
-    renderTimeline();
-  }
-  );
-  $('clear-node').addEventListener('click',()=>{
-    S.node=null;
-    graph();
-    renderTimeline();
-  }
-  );
+  $('task-select').addEventListener('change',()=>{
+    const id=$('task-select').value;
+    if(id)return task(id,S.demo?'demo':'manual');
+    S.readMode='manual';clearTask('请选择任务后读取。');
+  });
+  $('history-tasks').addEventListener('click',()=>tasks().catch(e=>error(e.message)));
+  $('live-task').addEventListener('click',async()=>{
+    try{
+      error(null);
+      if(S.demo)await task(S.tasks[0].thread_id,'demo');
+      else await current(await api('/api/info'),true);
+    }catch(e){error(e.message);}
+  });
+  $('timeline').addEventListener('scroll',()=>{
+    const list=$('timeline');
+    if(list.scrollHeight-list.clientHeight-list.scrollTop>48)$('follow').checked=false;
+  });
+  $('follow').addEventListener('change',()=>{if($('follow').checked)$('timeline').scrollTop=$('timeline').scrollHeight;});
+  $('search').addEventListener('input',()=>{S.search=$('search').value;renderTimeline();});
+  $('clear-node').addEventListener('click',()=>{S.node=null;graph();renderTimeline();});
   $('more-events').addEventListener('click',()=>timeline());
   $('more-tasks').addEventListener('click',()=>tasks(true).catch(e=>error(e.message)));
   $('refresh').addEventListener('click',async()=>{
     try{
       error(null);
-      if(S.task){
-        S.info=await api('/api/task',{
-          thread_id:S.task
-        }
-        );
-        taskInfo();
-        await timeline();
-      }
-      else await tasks();
-      services(await api('/api/info'));
-    }
-    catch(e){
-      error(e.message);
-    }
-  }
-  );
+      if(!S.demo&&S.readMode==='live'){
+        const loaded=await current(await api('/api/info'));
+        if(!loaded&&S.active&&S.task)await timeline();
+      }else if(S.task){
+        S.info=await api('/api/task',{thread_id:S.task});taskInfo();await timeline();
+      }else if(S.demo)await tasks();
+      if(S.demo||S.readMode==='manual')services(await api('/api/info'));
+    }catch(e){error(e.message);}
+  });
   $('compare-tab').addEventListener('click',()=>compare());
   $('observe-tab').addEventListener('click',()=>{
-    $('observe-view').hidden=false;
-    $('compare-view').hidden=true;
-    $('observe-tab').classList.add('active');
-    $('compare-tab').classList.remove('active');
-  }
-  );
+    $('observe-view').hidden=false;$('compare-view').hidden=true;
+    $('observe-tab').classList.add('active');$('compare-tab').classList.remove('active');
+  });
+
   async function start(){
     filters();
     try{
       if(!S.demo){
-        const info=await fetchJSON('/api/info');
-        S.demo=info.demo;
-        services(info);
-      }
-      else services(demo('/api/info',{
-      }
-      ));
-      await tasks();
+        const info=await fetchJSON('/api/info');S.demo=info.demo;
+        if(S.demo)services(info);else await current(info);
+      }else services(demo('/api/info',{}));
+      if(S.demo)await tasks();
       setInterval(async()=>{
         try{
-          if(!S.demo&&S.task&&document.visibilityState!=='hidden'&&$('follow').checked){
-            await timeline();
-            services(await api('/api/info'));
+          if(!S.demo&&document.visibilityState!=='hidden'){
+            const loaded=await current(await api('/api/info'));
+            if(!loaded&&S.readMode==='live'&&S.active&&S.task)await timeline();
           }
-        }
-        catch(e){
-          error(e.message);
-        }
-      }
-      ,2000);
-    }
-    catch(e){
-      error(e.message);
-      $('connection').textContent='连接不可用';
+        }catch(e){error(e.message);}
+      },2000);
+    }catch(e){
+      error(e.message);$('connection').textContent='连接不可用';
       empty($('timeline'),'无法连接记录接口','可以直接打开本地 HTML 查看演示，或启动本机观测入口。');
     }
   }
+
   start();
 }
 )();
