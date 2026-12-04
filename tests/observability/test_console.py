@@ -1,0 +1,334 @@
+"""6B synthetic storage, node observation and HTTP contract checks; no listeners."""
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableLambda
+from langchain_core.tools import tool
+from langgraph.graph import END, StateGraph
+
+from web_agent.app.viewer.server import ASSETS, ConsoleApp
+from web_agent.context.builders import build_context, primary_request
+from web_agent.domain.state import State
+from web_agent.models.gateway import ModelGateway
+from web_agent.observability.trace import TraceRecorder, attach_trace, note_preflight, note_window, tool_observation
+from web_agent.observability.view import RunView
+from web_agent.observability.events import EventRecorder
+from web_agent.runtime.tool_execution import make_tool_node
+from web_agent.storage.events import BlobStore, EventStore, EventType
+from web_agent.storage.history.archive import _HistoryArchiveStore
+from web_agent.storage.history.codec import _HistoryMessageCodec
+from web_agent.storage.read_only import ReadOnlyEvents, read_connection
+from web_agent.storage.trace import TraceStore
+
+
+def components(tmp_path):
+    events = EventStore(tmp_path / "events.sqlite3", BlobStore(tmp_path / "blobs"))
+    return events, RunView(events.database_path)
+
+
+def call(events, *, thread="fixture-task", response=None, messages=None):
+    messages = messages or [SystemMessage(id="system", content="Synthetic system."),
+                            HumanMessage(id="task", content="Inspect the fictional SAMPLE-017 record.")]
+    ModelGateway(events).invoke(call=lambda: response or AIMessage(content="Synthetic public response.",
+        additional_kwargs={"reasoning_content": "SYNTHETIC_PRIVATE_MARKER"}), messages=messages,
+        thread_id=thread, role="primary", stage="fixture", epoch=0, model_name="fixture-model")
+    record = events.get_latest_event(thread_id=thread, event_type=EventType.MODEL_CALL_STARTED)
+    return events.load_content(record)["call_id"]
+
+
+def test_missing_storage_view_and_status_do_not_create_files(tmp_path):
+    path = tmp_path / "not-created/events.sqlite3"
+    view = RunView(path)
+    assert view.tasks() == {"items": [], "next_offset": None}
+    assert view.timeline("fixture")["items"] == []
+    assert not path.parent.exists()
+    app = ConsoleApp(view=view, state_directory=tmp_path / "no-services")
+    assert app.services() == {}
+    assert not (tmp_path / "no-services").exists()
+
+
+def test_query_only_connection_refuses_writes_and_constructor_never_migrates(tmp_path):
+    events, view = components(tmp_path)
+    identity = call(events)
+    with closing(read_connection(events.database_path)) as connection:
+        with pytest.raises(sqlite3.OperationalError):
+            connection.execute("DELETE FROM events")
+    with pytest.raises(PermissionError):
+        view.events.append(thread_id="fixture")
+    assert view.call("fixture-task", identity)["finish"]["status"] == "succeeded"
+
+
+def test_request_response_schema_paging_and_private_field_filter(tmp_path):
+    events, view = components(tmp_path)
+    messages = [SystemMessage(id="s", content="Synthetic system"), HumanMessage(id="u", content="Synthetic input")]
+    messages.extend(HumanMessage(id=f"m{i}", content="fixture" * 5000) for i in range(23))
+    identity = call(events, messages=messages)
+    first = view.call("fixture-task", identity)
+    assert len(first["messages"]) == 20 and first["next_offset"] == 20
+    assert len(view.call("fixture-task", identity, 20)["messages"]) == 5
+    page = view.call_part("fixture-task", identity, "message", 2)
+    assert page["next_offset"] == 20000
+    rest = view.call_part("fixture-task", identity, "message", 2, page["next_offset"])
+    assert len(rest["text"]) > 0
+    public = view.call_part("fixture-task", identity, "response")["text"]
+    assert "Synthetic public response" in public and "SYNTHETIC_PRIVATE_MARKER" not in public
+    assert view.call_part("fixture-task", identity, "tools")["text"] == "[]"
+    assert "fixture-model" in view.call_part("fixture-task", identity, "options")["text"]
+    with pytest.raises(LookupError):
+        view.call("other-task", identity)
+
+
+def test_missing_and_corrupt_blobs_are_explicit_not_reconstructed(tmp_path):
+    events, view = components(tmp_path)
+    identity = call(events)
+    start = view._start("fixture-task", identity)
+    request = json.loads(events.blob_store.get_text(start["request_ref"]))
+    digest = request["message_refs"][0][7:]
+    (tmp_path / "blobs" / digest[:2] / digest[2:]).unlink()
+    assert view.call("fixture-task", identity)["messages"][0]["state"] == "missing"
+    with pytest.raises(ValueError):
+        view.events.blob_store.get_text("sha256:../../elsewhere")
+    digest = request["message_refs"][1][7:]
+    (tmp_path / "blobs" / digest[:2] / digest[2:]).write_text("synthetic corruption", encoding="utf-8")
+    assert view.call("fixture-task", identity)["messages"][1]["state"] == "missing"
+
+
+def test_started_only_call_stays_unknown_without_replay(tmp_path):
+    events, view = components(tmp_path)
+    with pytest.raises(TypeError):
+        ModelGateway(events).invoke(call=lambda: None, messages=[HumanMessage(content="Synthetic input")],
+            thread_id="fixture", role="primary", stage="fixture", epoch=0)
+    row = view.calls("fixture")["items"][0]
+    assert view.call("fixture", row["call_id"])["finish"] is None
+    assert "未知" in view.call_part("fixture", row["call_id"], "response")["text"]
+
+
+def test_node_attempts_and_model_source_manifest_are_independent_of_commit_identity(tmp_path):
+    events, view = components(tmp_path)
+    recorder = TraceRecorder(events)
+    def run(state, config):
+        request = build_context(state)
+        request = primary_request(state, request, {})
+        call(events, thread=config["configurable"]["thread_id"], messages=request)
+        return {"success": True}
+    wrapped = recorder.wrap("fixture_node", RunnableLambda(run))
+    state = {"messages": [SystemMessage(id="s", content="Synthetic system"), HumanMessage(id="u", content="Synthetic input")]}
+    for _ in range(2):
+        assert wrapped.invoke(state, {"configurable": {"thread_id": "fixture"}})["success"]
+    rows = view.traces.page("fixture")
+    starts = [row for row in rows if row["kind"] == "node_started"]
+    assert len(starts) == 2 and starts[0]["node_execution_id"] != starts[1]["node_execution_id"]
+    identity = view.calls("fixture")["items"][0]["call_id"]
+    detail = view.call("fixture", identity)
+    assert detail["node_execution_id"] == starts[0]["node_execution_id"]
+    assert [row["source"] for row in detail["manifest"]["messages"]] == ["system_prefix", "task_prefix"]
+    assert [step["kind"] for step in detail["manifest"]["steps"]] == ["context_build", "request_projection"]
+    raw = json.dumps(rows)
+    assert "Synthetic input" not in raw and "SYNTHETIC_PRIVATE_MARKER" not in raw
+
+
+def test_graph_wrapper_preserves_compilation_state_and_exception_types(tmp_path):
+    events, view = components(tmp_path)
+    builder = StateGraph(State)
+    builder.add_node("fixture", lambda state: {"success": True})
+    builder.add_edge("fixture", END)
+    builder.set_entry_point("fixture")
+    attach_trace(builder, TraceRecorder(events))
+    graph = builder.compile(checkpointer=False)
+    assert graph.invoke({}, {"configurable": {"thread_id": "fixture"}})["success"]
+    assert view.task("fixture")["graph"]["nodes"] == ["fixture"]
+    recorder = TraceRecorder(events)
+    def fail(state):
+        raise LookupError("SYNTHETIC_EXCEPTION_BODY")
+    with pytest.raises(LookupError):
+        recorder.wrap("failed", RunnableLambda(fail)).invoke({}, {"configurable": {"thread_id": "fixture"}})
+    rows = view.traces.page("fixture")
+    assert any(row["kind"] == "node_failed" and row["data"]["error_type"] == "LookupError" for row in rows)
+    assert "SYNTHETIC_EXCEPTION_BODY" not in json.dumps(rows)
+
+
+def test_optional_observation_failure_does_not_change_result_or_core_commit(tmp_path, caplog):
+    events, view = components(tmp_path)
+    class Failing:
+        def append(self, **kwargs):
+            raise OSError("SYNTHETIC_PRIVATE_ERROR")
+    recorder = TraceRecorder(events, store=Failing())
+    identity = []
+    def run(state):
+        identity.append(call(events))
+        return {"success": True}
+    assert recorder.wrap("fixture", RunnableLambda(run)).invoke({}, {"configurable": {"thread_id": "fixture-task"}})["success"]
+    assert view.call("fixture-task", identity[0])["finish"]["status"] == "succeeded"
+    assert view.task("fixture-task")["health"]["error_type"] == "OSError"
+    assert "SYNTHETIC_PRIVATE_ERROR" not in caplog.text
+
+
+def test_tool_dispatch_and_reuse_are_distinct_and_errors_propagate(tmp_path):
+    events, view = components(tmp_path)
+    recorder = TraceRecorder(events)
+    def run(state):
+        for reused in (False, True):
+            with tool_observation({"name": "fixture_read", "id": "fixture-call"}, reused=reused):
+                pass
+        return {}
+    recorder.wrap("fixture", RunnableLambda(run)).invoke({}, {"configurable": {"thread_id": "fixture"}})
+    assert [row["kind"] for row in view.traces.page("fixture") if row["kind"].startswith("tool_")] == ["tool_started", "tool_returned", "tool_reused"]
+
+
+def test_bounded_merged_cursor_has_no_gaps_or_duplicates(tmp_path):
+    events, view = components(tmp_path)
+    trace = TraceStore(tmp_path / "trace.sqlite3")
+    for index in range(17):
+        events.append(thread_id="fixture", event_type=EventType.CHECKPOINT,
+                      content={"schema_version": 1}, dedupe_key=f"fixture-{index}")
+        trace.append(thread_id="fixture", run_id="run", node_execution_id="node", kind="node_started", data={"node": "fixture"})
+    ids, cursor = [], None
+    for _ in range(15):
+        page = view.timeline("fixture", cursor, limit=3)
+        assert len(page["items"]) <= 3
+        ids.extend(item["id"] for item in page["items"])
+        cursor = page["cursor"]
+        if not page["has_more"]:
+            break
+    assert len(ids) == len(set(ids)) == 34
+    assert view.timeline("other", limit=3)["items"] == []
+    with pytest.raises(ValueError):
+        view.timeline("fixture", "not-a-cursor")
+
+
+def test_task_pages_merge_core_and_trace_before_limiting(tmp_path):
+    events, view = components(tmp_path)
+    trace = TraceStore(tmp_path / "trace.sqlite3")
+    for index in range(60):
+        events.append(thread_id=f"core-{index}", event_type=EventType.CHECKPOINT, content={}, dedupe_key="fixture")
+        trace.append(thread_id=f"trace-{index}", run_id="run", node_execution_id="node", kind="node_started", data={})
+    ids = []
+    for offset in (0, 50, 100):
+        ids.extend(row["thread_id"] for row in view.tasks(offset)["items"])
+    assert len(ids) == len(set(ids)) == 120
+
+
+@pytest.mark.parametrize("asset", list(ASSETS))
+def test_static_assets_are_local_only_and_do_not_touch_storage(asset):
+    status, headers, body = ConsoleApp(demo=True).request("GET", asset, {"Host": "127.0.0.1:8787"})
+    assert status == 200 and body and "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+
+
+@pytest.mark.parametrize("headers,method,path,expected", [
+    ({"Host": "outside.example"}, "GET", "/api/info", 403),
+    ({"Host": "127.0.0.1:8787", "Origin": "https://outside.example"}, "GET", "/api/info", 403),
+    ({"Host": "127.0.0.1:8787", "Sec-Fetch-Site": "cross-site"}, "GET", "/api/info", 403),
+    ({"Host": "127.0.0.1:8787"}, "POST", "/api/task", 405),
+    ({"Host": "127.0.0.1:8787"}, "GET", "/../.env", 404),
+])
+def test_console_only_accepts_local_read_only_routes(headers, method, path, expected):
+    assert ConsoleApp(demo=True).request(method, path, headers)[0] == expected
+
+
+def test_http_contract_and_missing_record_errors_are_structured(tmp_path):
+    events, view = components(tmp_path)
+    identity = call(events)
+    app = ConsoleApp(view=view)
+    headers = {"Host": "127.0.0.1:8787"}
+    status, _, raw = app.request("GET", f"/api/call?thread_id=fixture-task&call_id={identity}", headers)
+    assert status == 200 and json.loads(raw)["call_id"] == identity
+    assert app.request("GET", "/api/call?thread_id=other&call_id=unknown", headers)[0] == 404
+    assert app.request("GET", "/api/part?thread_id=fixture-task&call_id=" + identity + "&part=unknown", headers)[0] == 400
+
+
+def test_budget_and_window_observations_capture_decisions_without_message_bodies(tmp_path):
+    events, view = components(tmp_path)
+    before = [SystemMessage(id="s", content="SYNTHETIC_SYSTEM"), HumanMessage(id="u", content="SYNTHETIC_TASK"),
+              HumanMessage(id="old", content="SYNTHETIC_REMOVED_BODY")]
+    def run(state):
+        note_preflight(SimpleNamespace(tokens=100, guard_tokens=120, method="fixture"), 200, "fixture")
+        note_window(before, before[:2], {"estimated_input": 100, "input_guard_tokens": 120, "input_budget": 200, "stop_reason": None})
+        return {}
+    TraceRecorder(events).wrap("fixture", RunnableLambda(run)).invoke({}, {"configurable": {"thread_id": "fixture"}})
+    rows = view.traces.page("fixture")
+    budget = next(row["data"] for row in rows if row["kind"] == "request_preflight")
+    window = next(row["data"] for row in rows if row["kind"] == "context_window_prepared")
+    assert budget["passed"] is True and window["removed_ids"] == ["old"]
+    assert "SYNTHETIC_REMOVED_BODY" not in json.dumps(rows)
+
+
+def test_corrupt_optional_journal_does_not_hide_existing_model_records(tmp_path):
+    events, view = components(tmp_path)
+    identity = call(events)
+    (tmp_path / "trace.sqlite3").write_text("SYNTHETIC_CORRUPT_JOURNAL", encoding="utf-8")
+    assert view.tasks()["items"][0]["thread_id"] == "fixture-task"
+    assert view.task("fixture-task")["health"] is not None
+    assert view.call("fixture-task", identity)["finish"]["status"] == "succeeded"
+    assert view.timeline("fixture-task")["items"]
+
+
+def test_clock_rollback_does_not_skip_sequence_positions(tmp_path):
+    events, view = components(tmp_path)
+    for index in range(3):
+        events.append(thread_id="fixture", event_type=EventType.CHECKPOINT, content={}, dedupe_key=str(index))
+    with sqlite3.connect(events.database_path) as connection:
+        connection.execute("UPDATE events SET created_at='2000-01-01T00:00:00Z' WHERE sequence=2")
+    cursor, positions = None, []
+    for _ in range(3):
+        page = view.timeline("fixture", cursor, 1)
+        positions.extend(row["sequence"] for row in page["items"])
+        cursor = page["cursor"]
+    assert positions == [1, 2, 3]
+
+
+def test_message_comparison_fingerprint_covers_full_text_and_protocol_fields(tmp_path):
+    events, view = components(tmp_path)
+    prefix = "same prefix" * 400
+    left = call(events, messages=[HumanMessage(content=prefix + "left")])
+    right = call(events, messages=[HumanMessage(content=prefix + "right")])
+    first = view.call("fixture-task", left)["messages"][0]
+    second = view.call("fixture-task", right)["messages"][0]
+    assert first["text"] == second["text"] and first["content_hash"] != second["content_hash"]
+
+
+@pytest.mark.parametrize("mode", ["dispatch", "compatibility", "mismatch"])
+def test_actual_tool_adapter_links_dispatch_but_not_compatibility_or_invalid_reuse(tmp_path, mode):
+    events, view = components(tmp_path)
+    @tool
+    def fixture_echo(value: int) -> str:
+        """Return a synthetic fixture value."""
+        return str(value)
+    if mode == "mismatch":
+        events.append(thread_id="fixture", event_type=EventType.CHECKPOINT, content={}, dedupe_key="tool-result:fixture-call")
+    fallback = (lambda request, execute: ToolMessage(content="synthetic compatibility", tool_call_id="fixture-call")) if mode == "compatibility" else None
+    builder = StateGraph(State)
+    builder.add_node("tool", make_tool_node([fixture_echo], events=events, recorder=EventRecorder(events), fallback=fallback))
+    builder.set_entry_point("tool")
+    builder.add_edge("tool", END)
+    attach_trace(builder, TraceRecorder(events))
+    graph = builder.compile(checkpointer=False)
+    state = {"messages": [AIMessage(id="fixture-ai", content="", tool_calls=[{"name": "fixture_echo", "args": {"value": 1}, "id": "fixture-call"}])]}
+    if mode == "mismatch":
+        with pytest.raises(ValueError):
+            graph.invoke(state, {"configurable": {"thread_id": "fixture"}})
+    else:
+        graph.invoke(state, {"configurable": {"thread_id": "fixture"}})
+    kinds = [row["kind"] for row in view.traces.page("fixture")]
+    assert ("tool_started" in kinds) is (mode == "dispatch")
+    assert "tool_reused" not in kinds
+
+
+def test_missing_history_source_never_becomes_a_different_final_request(tmp_path):
+    events, view = components(tmp_path)
+    messages = [SystemMessage(id="s", content="Synthetic system"), HumanMessage(id="u", content="Synthetic task"),
+                HumanMessage(id="h1", content="SYNTHETIC_ARCHIVED_MESSAGE"), HumanMessage(id="h2", content="Synthetic tail")]
+    archive = _HistoryArchiveStore(events).archive(thread_id="fixture-task", archive_key="fixture", messages=messages, keep_recent=0)
+    reference = {"archive_event_id": archive.event_id, "message_id": "h1"}
+    prepared = _HistoryMessageCodec(events).prepare(thread_id="fixture-task", message=HumanMessage(
+        id="history", content="", additional_kwargs={"history_reference": reference}))
+    identity = call(events, messages=[*messages[:2], prepared])
+    assert view.call("fixture-task", identity)["messages"][2]["state"] == "available"
+    source = events.load_content(archive)["entries"][0]["body_ref"][7:]
+    (tmp_path / "blobs" / source[:2] / source[2:]).unlink()
+    assert view.call("fixture-task", identity)["messages"][2]["state"] == "missing"

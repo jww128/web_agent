@@ -10,6 +10,7 @@ from langchain_core.messages import BaseMessage
 import time
 from web_agent.models.budget import ApiBudget
 from web_agent.observability.model_calls import ModelCallRecorder
+from web_agent.observability.trace import link_model
 
 
 class ModelGateway:
@@ -38,6 +39,7 @@ class ModelGateway:
             estimated_input=estimated_input,
             input_count_method=input_count_method,
         )
+        link_model(record, messages, role=role, stage=stage)
         clock = time.perf_counter()
         try:
             response = call()

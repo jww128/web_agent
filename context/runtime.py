@@ -18,6 +18,7 @@ from web_agent.runtime.node_persistence import NodePersistence, fixed_next_node
 from web_agent.shared.input_budget import count_for_window
 from web_agent.context.settings import ContextSettings
 from web_agent.context.errors import ContextBudgetExceeded
+from web_agent.observability.trace import note_preflight, note_window
 
 
 class ContextBoundary:
@@ -161,6 +162,7 @@ class ContextBoundary:
             else:
                 update = {}
                 measurement = original_measurement
+        final = messages
         if update:
             final = add_messages(messages, [*update.get("messages", []), *replacements])
             control["seen_tail"] = final[-1].id
@@ -179,6 +181,7 @@ class ContextBoundary:
                 f"上下文保护计数 {measurement.guard_tokens} 超过可用预算 {self.settings.input_budget}"
                 + (f"；压缩失败：{control['failure_reason']}" if control["failure_reason"] else "")
             )
+        note_window(messages, final, control)
         update["context_control"] = control
         normalized = self.persistence.commit(
             thread_id=_get_thread_id(config), node_name=self.commit_name,
@@ -193,6 +196,7 @@ class ContextBoundary:
     def check_actual_request(self, state, config, messages):
         """最后一道检查覆盖调用前动态附加的资料；不会再次调用压缩器。"""
         measurement = count_for_window(messages, self.tools, self.extra, counter=self.counter)
+        note_preflight(measurement, self.settings.input_budget, self.stage)
         if measurement.guard_tokens <= self.settings.input_budget:
             return measurement
         reason = f"实际待发送上下文保护计数 {measurement.guard_tokens} 超过可用预算 {self.settings.input_budget}"

@@ -6,6 +6,7 @@ from web_agent.context.settings import ContextSettings
 from web_agent.domain.fact_fields import configured_fact_fields
 from web_agent.domain.state import State
 from web_agent.models.gateway import ModelGateway
+from web_agent.observability.trace import TraceRecorder, attach_trace
 from web_agent.observability.rag_console import RagConsole
 from web_agent.observability.rollback_console import show_rollback_progress
 from web_agent.rag.client import RagSettings
@@ -246,4 +247,5 @@ def build_graph(
     if entry_node in ("recon", "analyze", "exploit"):
         entry_node = "context_" + entry_node
 
+    attach_trace(builder, TraceRecorder(events))
     return compile_from_entry(builder, entry_node=entry_node)

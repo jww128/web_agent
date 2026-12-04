@@ -8,6 +8,7 @@ from langchain_core.messages import ToolMessage, messages_from_dict
 from langgraph.prebuilt import ToolNode
 from web_agent.storage.events import EventType
 from web_agent.tools.contracts.errors import compact_invocation_error
+from web_agent.observability.trace import tool_observation
 
 
 def make_tool_node(tools, *, events, recorder, allowed_calls=None,
@@ -33,7 +34,10 @@ def make_tool_node(tools, *, events, recorder, allowed_calls=None,
                     and snapshot.metadata.get("message_id") == event.metadata["message_id"]):
                 saved = messages_from_dict([events.load_content(snapshot)])[0]
                 if isinstance(saved, ToolMessage) and saved.tool_call_id == call["id"]:
-                    return recorder.prepare_message(thread_id=thread_id, message=saved)
+                    prepared = recorder.prepare_message(thread_id=thread_id, message=saved)
+                    with tool_observation(call, reused=True):
+                        pass
+                    return prepared
             content = events.load_content(event)
             metadata = {}
             if call["name"] == "read_history" and isinstance(content, dict) and "history_reference" in content:
@@ -45,14 +49,20 @@ def make_tool_node(tools, *, events, recorder, allowed_calls=None,
                                     rag_shown_keys=[item["key"] for item in data["hits"]])
                 except (KeyError, ValueError, TypeError):
                     pass
-            return ToolMessage(
+            restored = ToolMessage(
                 id=event.metadata["message_id"], name=call["name"], tool_call_id=call["id"],
                 content=content, additional_kwargs=metadata,
                 status=event.metadata.get("message_status") or (
                     "error" if event.metadata.get("status") == "error" else "success"
                 ),
             )
+            with tool_observation(call, reused=True):
+                pass
+            return restored
+        def observed_execute(request):
+            with tool_observation(request.tool_call):
+                return execute(request)
         if fallback is not None:
-            return fallback(request, execute)
-        return execute(request)
+            return fallback(request, observed_execute)
+        return observed_execute(request)
     return ToolNode(tools, handle_tool_errors=compact_invocation_error, wrap_tool_call=resume_result)

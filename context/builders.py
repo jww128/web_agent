@@ -16,6 +16,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from web_agent.shared.message_privacy import without_reasoning, without_unparsed_tool_calls
+from web_agent.observability.trace import note_context, note_projection
 
 SUMMARY_FIELDS = ("target_info", "attempts", "leads", "knowledge")
 
@@ -79,6 +80,7 @@ def build_context(state)->list:
             content = json.dumps({"closed_branches": closed}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             identity = hashlib.sha256(content.encode("utf-8")).hexdigest()
             ctx.append(HumanMessage(id=f"closed-branches:{identity}", content=content))
+    note_context(state, ctx)
     return ctx
 
 
@@ -133,5 +135,6 @@ def primary_request(state, messages, live_reasoning):
                     projected.append(HumanMessage(id=message.id, content=f"[已记录的工具结果]\n{identity}\n{body}"))
         else:
             projected.append(message)
+    note_projection(messages, projected)
     return projected
 

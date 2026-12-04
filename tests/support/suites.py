@@ -174,3 +174,4 @@ SUITES = {
 }
 
 SUITES["6A"] = (*SUITES["5B-5"], "app/test_launcher.py")
+SUITES["6B"] = (*SUITES["6A"], "observability/test_console.py")
