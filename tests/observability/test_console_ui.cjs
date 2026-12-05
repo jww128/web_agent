@@ -161,6 +161,64 @@ test('missing messages and invalid body cursors are never labelled complete',asy
   assert.ok(!bad.get('detail').textContent.includes('完整上下文已加载'));
 });
 
+test('empty response without tools explains the output limit instead of directing to absent tools',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),
+    prepare:data=>{const d=data.calls['demo-call-after'];d.finish.finish_reason='length';d.finish.usage.output_tokens=4096;d.start.max_output=4096;},
+    respond:(route,p)=>{if(route==='/api/part'&&p.part==='response')return {text:JSON.stringify({type:'ai',data:{content:'',tool_calls:[]}}),next_offset:null};}
+  });
+  assert.match(h.get('detail').textContent,/输出达到上限/);
+  assert.ok(!h.get('detail').textContent.includes('没有正文；请查看下方工具调用'));
+  assert.equal(h.get('detail-state').textContent,'已达输出上限');
+});
+
+test('empty response with no end reason remains unknown rather than guessing truncation',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),
+    prepare:data=>{const d=data.calls['demo-call-after'];d.finish.usage.output_tokens=4096;d.start.max_output=4096;},
+    respond:(route,p)=>{if(route==='/api/part'&&p.part==='response')return {text:JSON.stringify({type:'ai',data:{content:'',tool_calls:[]}}),next_offset:null};}
+  });
+  assert.equal(h.get('detail-state').textContent,'空返回');
+  assert.match(h.get('detail').textContent,/记录不足以确认是否截断/);
+  assert.ok(!h.get('detail').textContent.includes('没有正文；请查看下方工具调用'));
+});
+
+test('an empty public body only points to tools when parsed calls actually exist',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),
+    respond:(route,p)=>{
+      if(route==='/api/part'&&p.part==='response')return {text:JSON.stringify({type:'ai',data:{content:'',tool_calls:[{id:'fixture-call',name:'fixture_lookup',args:{value:2}}]}}),next_offset:null};
+      if(route==='/api/call-tools')return {items:[{name:'fixture_lookup',tool_call_id:'fixture-call',args:{value:2},result:null}],next_offset:null,state:'recorded'};
+    }
+  });
+  assert.equal(h.get('detail-state').textContent,'已返回工具调用');
+  assert.match(h.get('detail').textContent,/本次返回了工具调用/);
+  assert.match(h.get('detail').textContent,/fixture_lookup/);
+});
+
+test('truncated public text stays visible along with its limit warning',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),prepare:data=>{data.calls['demo-call-after'].finish.finish_reason='length';}});
+  assert.equal(h.get('detail-state').textContent,'已达输出上限');
+  assert.match(h.get('detail').textContent,/返回正文可能不完整/);
+  assert.match(h.get('detail').textContent,/Synthetic public model response/);
+});
+
+test('invalid tool count explains an empty result without exposing protocol fields',async()=>{
+  const h=await harness({real:true,active:data=>({thread_id:data.tasks[0].thread_id,run_id:'fixture-live'}),
+    prepare:data=>{data.calls['demo-call-after'].finish.invalid_tool_call_count=1;},
+    respond:(route,p)=>{if(route==='/api/part'&&p.part==='response')return {text:JSON.stringify({type:'ai',data:{content:'',tool_calls:[],additional_kwargs:{reasoning_content:'SYNTHETIC_PRIVATE_MARKER'}}}),next_offset:null};}
+  });
+  assert.equal(h.get('detail-state').textContent,'返回格式异常');
+  assert.match(h.get('detail').textContent,/未通过解析的工具调用/);
+  assert.ok(!h.get('detail').textContent.includes('SYNTHETIC_PRIVATE_MARKER'));
+});
+
+test('return classification distinguishes blank bodies, normal completion and provider restriction',async()=>{
+  const h=await harness(),M=h.context.ConsoleModel;
+  assert.equal(M.hasBody([]),false);assert.equal(M.hasBody('  '),false);
+  assert.equal(M.hasBody([{type:'text',text:''}]),false);
+  assert.equal(M.hasBody([{type:'text',text:'Public body'}]),true);
+  const state=reason=>M.returnState({finish:{status:'succeeded',finish_reason:reason},start:{}},{data:{content:'',tool_calls:[]}});
+  assert.match(state('stop').message,/正常结束/);assert.equal(state('content_filter').label,'返回受限');
+});
+
 test('comparison supports two calls and a second task',async()=>{
   const h=await harness();await h.get('compare-tab').click();await flush();
   assert.equal(h.get('observe-view').hidden,true);assert.match(h.get('compare-content').textContent,/demo-call-before/);assert.match(h.get('compare-content').textContent,/demo-call-after/);

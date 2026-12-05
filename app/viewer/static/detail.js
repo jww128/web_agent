@@ -129,7 +129,10 @@
     if(d.finish?.response_ref){
       try{const response=await protocol(api,d,'response',undefined,current);if(!current())return;
         view.response.replaceChildren(E('h3','inspector-heading','2 · 模型返回'));
-        value(view.response,response.data.content||'（没有正文；请查看下方工具调用）');
+        const state=root.ConsoleModel.returnState(d,response);
+        $('detail-state').textContent=state.label;
+        if(state.message)view.response.append(E('p','notice'+(state.kind==='warning'?' warning':''),state.message));
+        if(root.ConsoleModel.hasBody(response.data.content))value(view.response,response.data.content);
       }catch(e){if(current())view.response.replaceChildren(E('h3','inspector-heading','2 · 模型返回'),E('p','notice warning','模型返回不可读取：'+e.message));}
     }else view.response.replaceChildren(E('h3','inspector-heading','2 · 模型返回'),E('p','muted',d.finish?.status==='failed'?'本次调用失败，没有已记录的返回正文。':'尚无已记录的模型返回。'));
     const host=view.tools;host.replaceChildren(E('h3','inspector-heading','3 · 本次工具调用与结果'));

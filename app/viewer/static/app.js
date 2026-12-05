@@ -381,8 +381,7 @@
       $('detail-state').textContent='工具调用';
       return window.ConsoleDetails.tool(host,d.event,d.thread,api,valid);
     }
-    const status=d.finish?.status;
-    $('detail-state').textContent=status==='succeeded'?'已返回':status==='failed'?'调用失败':status==='cancelled'?'已中断':'等待返回';
+    $('detail-state').textContent=M.returnState(d).label;
     return window.ConsoleDetails.render(host,d,api,valid);
   }
   function page(name){

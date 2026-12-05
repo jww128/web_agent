@@ -85,8 +85,30 @@
     }
     );
   }
+  function hasBody(content){
+    if(typeof content==='string')return !!content.trim();
+    if(Array.isArray(content))return content.some(item=>typeof item==='string'?!!item.trim():item?.type==='text'?!!item.text?.trim():!!item);
+    return !!content;
+  }
+  function returnState(detail,response){
+    const finish=detail.finish;
+    if(!finish)return {label:'等待返回'};
+    if(finish.status==='failed')return {label:'调用失败'};
+    if(finish.status==='cancelled')return {label:'已中断'};
+    const limited=['length','max_tokens','max_output_tokens'].includes(finish.finish_reason);
+    const body=response===undefined?null:hasBody(response.data?.content),calls=response?.data?.tool_calls||[];
+    if(limited)return {label:'已达输出上限',kind:'warning',message:body?'输出达到上限，下面的返回正文可能不完整。':'输出达到上限，本次没有可展示的正文。已记录的输出 Token 用量不代表正文已经生成。'};
+    if(response===undefined)return {label:'已返回'};
+    if(body)return {label:'已返回'};
+    if(calls.length)return {label:'已返回工具调用',message:'本次返回了工具调用，没有额外正文；参数和结果见下方。'};
+    if(finish.invalid_tool_call_count>0)return {label:'返回格式异常',kind:'warning',message:'本次没有可展示的正文，且存在未通过解析的工具调用；没有有效工具调用可供展示。'};
+    if(finish.finish_reason==='content_filter')return {label:'返回受限',kind:'warning',message:'本次返回被提供方限制，没有可展示的正文或有效工具调用。'};
+    const reached=Number.isFinite(detail.start?.max_output)&&detail.start.max_output>0&&Number.isFinite(finish.usage?.output_tokens)&&finish.usage.output_tokens>=detail.start.max_output;
+    const reason=finish.finish_reason==='stop'?'提供方标记为正常结束。':finish.finish_reason?'已记录其他结束原因。':'结束原因未提供。';
+    return {label:'空返回',kind:'warning',message:'本次调用已结束，但没有可展示的正文或有效工具调用。'+reason+(reached?' 输出用量已达到配置上限，但记录不足以确认是否截断。':'')};
+  }
   const api={
-    category,indexes,nodeFor,visible,title,compare,duration,time,sources,labels
+    category,indexes,nodeFor,visible,title,compare,duration,time,sources,labels,hasBody,returnState
   }
   ;
   root.ConsoleModel=api;
