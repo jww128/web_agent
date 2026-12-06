@@ -1,5 +1,7 @@
 # 测试维护与离线验证
 
+6B-3 使用 `tests/run_6b3_offline.py`，继承 6B-2 并新增 `observability/test_http_capture.py`，共 43 个显式模块。模拟 HTTPX transport 驱动真实 SDK 序列化，检查最终请求 JSON、既有客户端设置、过滤、响应不抢读、异常与调用隔离。异步钩子直接驱动并在独立 ContextVar 环境验证，不启动 Windows 事件循环或放开套接字限制。前端原有测试文件已按新契约改为单列流水验证，旧的点击详情/折叠来源断言不再适用；控制、历史选择、比较、滚动和返回状态仍覆盖。
+
 6B-2 使用 `tests/run_6b2_offline.py`，继承 6B-1 并新增 `observability/test_display.py`，共 42 个显式模块。新增用例使用中性消息、模拟模型和新的临时存储，验证精确工具关联、正文分页、不可变来源版本和只读接口。`--group observability` 运行专项；完整检查省略分组。前端仍使用 `node --test tests/observability/test_console_ui.cjs`，覆盖长正文自动加载、纯正文显示、来源查看、两类时间线和运行中更新，不启动浏览器。
 
 6B-1 使用 `tests/run_6b1_offline.py`，沿用 6B 的 41 个显式模块，新增检查归入现有 launcher/console 测试文件。示例：`python -B tests/run_6b1_offline.py --group app` 或 `--group observability`；完整检查省略分组。启动器、进程及 HTTP 服务均注入模拟依赖，仅在新建临时目录写入合成登记；页面提交、双停止按钮、重复点击和 Hint 占位用下述 Node DOM 用例检查。

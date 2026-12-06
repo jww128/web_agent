@@ -16,7 +16,7 @@ from web_agent.storage.active_run import read_active
 
 STATIC = Path(__file__).parent / "static"
 ASSETS = {"/": "index.html", "/index.html": "index.html", "/app.css": "app.css", "/app.js": "app.js",
-          "/model.js": "model.js", "/demo.js": "demo.js", "/detail.js": "detail.js"}
+          "/model.js": "model.js", "/demo.js": "demo.js", "/detail.js": "detail.js", "/records.js": "records.js"}
 
 
 class ConsoleApp:
@@ -58,7 +58,7 @@ class ConsoleApp:
                     and marker["session_id"] == record["session_id"]
                     and marker["pid"] == record["identity"]["pid"]):
                 active = {key: marker[key] for key in ("thread_id", "run_id", "pid")}
-        return {"version": "6B-2", "demo": self.demo, "read_only": self.control is None,
+        return {"version": "6B-3", "demo": self.demo, "read_only": self.control is None,
                 "services": services, "active_task": active,
                 "control": self.control.snapshot() if self.control else None,
                 "control_token": self.control_token}
@@ -87,6 +87,12 @@ class ConsoleApp:
             return self.view.timeline(thread, value("cursor", "") or None, integer(value("limit", "100"), 200))
         if route == "/api/calls":
             return self.view.calls(thread, value("after", "0"))
+        if route == "/api/records":
+            return self.view.records(thread, value("after", "0"))
+        if route == "/api/raw":
+            return self.view.raw(thread, value("call_id"), value("part"), value("attempt", "1"), value("offset", "0"))
+        if route == "/api/raw-tool":
+            return self.view.raw_tool(thread, value("call_id"), value("index", "0"), value("offset", "0"))
         if route == "/api/call":
             return self.view.call(thread, value("call_id"), value("offset", "0"))
         if route == "/api/call-tools":
@@ -216,7 +222,7 @@ def main(argv=None):
                      state_directory=args.state_dir, liveness=liveness, demo=args.demo, port=args.port, control=control)
     try:
         with ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app)) as server:
-            print(f"Web Agent 6B-2 · http://127.0.0.1:{args.port}/{'?demo=1' if args.demo else ''} · {'control enabled' if control else 'read-only'}", flush=True)
+            print(f"Web Agent 6B-3 · http://127.0.0.1:{args.port}/{'?demo=1' if args.demo else ''} · {'control enabled' if control else 'read-only'}", flush=True)
             server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         return 130

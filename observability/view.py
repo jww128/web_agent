@@ -170,6 +170,72 @@ class RunView:
                 continue
         return {"items": items, "next_after": rows[99]["sequence"] if len(rows) > 100 else None}
 
+    def records(self, thread_id, after=0):
+        rows = self._core_rows("SELECT * FROM events WHERE thread_id=? AND event_type='model_call_started' AND sequence>? ORDER BY sequence LIMIT 101",
+                               (thread_id, integer(after)))
+        items = []
+        for row in rows[:100]:
+            item = {"event_id": row["event_id"], "sequence": row["sequence"], "created_at": row["created_at"]}
+            try:
+                data = self.events.load_content(self.events._row_to_event(row))
+                item.update({key: data.get(key) for key in ("call_id", "stage", "role")})
+                if not item["call_id"]:
+                    raise ValueError("missing call identity")
+            except (OSError, ValueError, TypeError, KeyError):
+                item["unavailable"] = True
+            items.append(item)
+        return {"items": items, "next_after": rows[99]["sequence"] if len(rows) > 100 else None,
+                "after": rows[min(len(rows), 100) - 1]["sequence"] if rows else integer(after)}
+
+    def raw(self, thread_id, call_id, part, attempt=1, offset=0):
+        if part not in {"request", "response"}:
+            raise ValueError("invalid raw part")
+        start = self._start(thread_id, call_id)
+        attempt, offset = integer(attempt), integer(offset, 32 * 1024 * 1024)
+        snapshots = self.traces.rows("SELECT kind,data_json FROM observations WHERE thread_id=? AND call_id=? "
+                                    "AND kind IN ('http_request','http_response') ORDER BY sequence", (thread_id, call_id))
+        data = [(row["kind"], json.loads(row["data_json"])) for row in snapshots]
+        attempts = sorted({item["attempt"] for _, item in data})
+        selected = [item for kind, item in data if kind == "http_" + part and item["attempt"] == attempt]
+        state, source, redacted = "missing", "not_captured", False
+        body = ""
+        if selected:
+            item = selected[-1]
+            state, redacted = item["state"], item.get("redacted", False)
+            source = "http_json"
+            if state == "captured":
+                body = self.events.blob_store.get_text(item["body_ref"])
+        capture_state = state
+        if not selected or state != "captured":
+            # Old records are useful, but are never labelled as wire snapshots.
+            source, state = "legacy_projection", "captured"
+            if part == "request":
+                _, request = self._request(thread_id, call_id)
+                messages, size = [], 0
+                for index, ref in enumerate(request["message_refs"]):
+                    try:
+                        message = self._message(thread_id, ref)
+                    except (OSError, ValueError, TypeError, LookupError, KeyError):
+                        message = {"index": index, "unavailable": True}
+                        state = "incomplete"
+                    size += len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
+                    if size > 32 * 1024 * 1024:
+                        raise ValueError("legacy projection exceeds viewer limit")
+                    messages.append(message)
+                body = text({"messages": messages, "tools": clean(request.get("tools", [])), "extra": clean(request.get("extra")),
+                             "model_requested": start.get("model_requested"), "max_output": start.get("max_output")})
+            else:
+                source = "model_projection"
+                rows = self._core_rows("SELECT * FROM events WHERE thread_id=? AND dedupe_key=? LIMIT 1", (thread_id, "model-finish:" + call_id))
+                finish = self.events.load_content(self.events._row_to_event(rows[0])) if rows else None
+                if finish and finish.get("response_ref"):
+                    body = text(self._message(thread_id, finish["response_ref"]))
+                else:
+                    state = "pending" if not finish else "missing"
+        return {"source": source, "state": state, "capture_state": capture_state, "redacted": redacted, "attempt": attempt, "attempts": attempts or [1],
+                "text": body[offset:offset + 20000], "length": len(body),
+                "next_offset": offset + 20000 if offset + 20000 < len(body) else None}
+
     def _request(self, thread_id, call_id):
         start = self._start(thread_id, call_id)
         payload = json.loads(self.events.blob_store.get_text(start["request_ref"]))
@@ -274,7 +340,7 @@ class RunView:
                                   (thread_id, "tool-result:" + tool_call_id))
         return rows, results
 
-    def tool(self, thread_id, tool_call_id, offset=0, *, expected_name=None, expected_message_id=None):
+    def tool(self, thread_id, tool_call_id, offset=0, *, expected_name=None, expected_message_id=None, literal=False):
         if not isinstance(tool_call_id, str) or not tool_call_id:
             raise ValueError("tool occurrence required")
         rows, results = self._tool_rows(thread_id, tool_call_id)
@@ -307,6 +373,8 @@ class RunView:
         elif isinstance(data, (str, list)):
             from langchain_core.messages import ToolMessage
             data = without_reasoning(ToolMessage(content=data, tool_call_id=tool_call_id, name=name)).content
+        if literal and data is not None:
+            data = text(clean(data))
         return {"tool_call_id": tool_call_id, "name": name,
                 "args": clean(declarations[0].get("args", {})) if declarations and not ambiguous else None,
                 "state": "unknown" if ambiguous or not results else metadata.get("status", "unknown"),
@@ -317,7 +385,7 @@ class RunView:
         detail = self.call(thread_id, call_id)
         finish = detail["finish"]
         if not finish or not finish.get("response_ref"):
-            return {"items": [], "next_offset": None, "state": "pending"}
+            return {"items": [], "next_offset": None, "state": "pending" if not finish else "unavailable"}
         response = self._message(thread_id, finish["response_ref"])["data"]
         calls = response.get("tool_calls", [])
         if not isinstance(calls, list) or not all(isinstance(item, dict) for item in calls):
@@ -335,6 +403,22 @@ class RunView:
             items.append({"index": index, "tool_call_id": key, "name": item.get("name"),
                           "args": clean(item.get("args", {})), "result": result})
         return {"items": items, "next_offset": offset + 20 if offset + 20 < len(calls) else None, "state": "recorded"}
+
+    def raw_tool(self, thread_id, call_id, index=0, offset=0):
+        detail = self.call(thread_id, call_id)
+        finish = detail["finish"]
+        if not finish or not finish.get("response_ref"):
+            raise LookupError("no recorded tool declaration")
+        response = self._message(thread_id, finish["response_ref"])["data"]
+        calls = response.get("tool_calls", [])
+        index = integer(index)
+        if index >= len(calls):
+            raise ValueError("invalid tool index")
+        call = calls[index]
+        if not call.get("id") or sum(item.get("id") == call["id"] for item in calls) != 1:
+            raise LookupError("ambiguous tool occurrence")
+        return self.tool(thread_id, call["id"], offset, expected_name=call.get("name"),
+                         expected_message_id=response.get("id"), literal=True)
 
     def _source_start(self, thread_id, call_id, origin):
         start, request = self._request(thread_id, call_id)

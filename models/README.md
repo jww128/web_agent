@@ -20,6 +20,10 @@ flowchart LR
 
 `ModelCallRecorder.start / failed / succeeded` 只负责既有事件格式、引用、哈希、过滤和用量投影，不调用模型。隐私字段的内存传递和落盘过滤保持原边界；测试只使用合成占位值。新增观测能力应在该投影接口扩展，不应从运行库恢复受限字段。
 
+6B-3 增加 `observability.http_capture` 只读观测：在已经创建的模型 HTTPX 客户端追加钩子，取得 SDK 序列化完成、准备分派的请求 JSON。Gateway callback 周围的 ContextVar 只用于绑定原有 call_id；callback 结束后只读取已缓存响应，不主动读取流。既有客户端、参数、超时、重试、模型返回和异常语义保持；新增快照先过滤再写 Blob，独立 trace 仅保存引用和状态，不采集认证头或 URL。
+
+请求快照表示“准备分派”，不证明服务端收到。没有 HTTP、流式响应未缓存、非 JSON、过大或采集失败时保持未采集；原始数据不会从旧投影反推。该观测不参与路由、上下文组装、结果复用或恢复，必要的原模型事件仍按原规则发布。
+
 迁移后内部调用使用 `models.gateway.ModelGateway`，旧根目录 `model_calls.py` 已移除。`ApiBudget` 的数值、价格版本标签和串行适用范围保持原实现，本次结构迁移没有更新计费规则，也没有引入并发预算调度。
 
 本地计数资产由 `app.paths.DEFAULT_PATHS.counter_assets` 定位，仍是源码包父目录下 `.runtime/deepseek-v41`；加载和校验仍发生在显式计数器初始化时，导入模块不读取资产。本阶段不提供资产安装器或 wheel 分发配置。

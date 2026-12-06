@@ -16,12 +16,13 @@ def load_services(settings):
     from langchain.chat_models import init_chat_model
     from web_agent.models.providers.deepseek import DeepSeekToolChat
     from web_agent.tools.registry.profiles import load_static_profiles
+    from web_agent.observability.http_capture import install_http_observer
     profiles = load_static_profiles()
     return SimpleNamespace(
-        model=DeepSeekToolChat(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0),
-        summarizer=init_chat_model(model="deepseek-flash", model_provider="deepseek",
+        model=install_http_observer(DeepSeekToolChat(model="deepseek-v4-flash", max_tokens=settings.output_reserve, max_retries=0)),
+        summarizer=install_http_observer(init_chat_model(model="deepseek-flash", model_provider="deepseek",
                                   max_tokens=settings.summary_output_limit, max_retries=0,
-                                  extra_body=SUMMARY_EXTRA),
+                                  extra_body=SUMMARY_EXTRA)),
         recon_tools=profiles["recon"],
         exploit_tools=profiles["exploit"],
     )

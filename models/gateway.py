@@ -11,6 +11,7 @@ import time
 from web_agent.models.budget import ApiBudget
 from web_agent.observability.model_calls import ModelCallRecorder
 from web_agent.observability.trace import link_model
+from web_agent.observability.http_capture import capture_scope
 
 
 class ModelGateway:
@@ -42,7 +43,8 @@ class ModelGateway:
         link_model(record, messages, role=role, stage=stage)
         clock = time.perf_counter()
         try:
-            response = call()
+            with capture_scope(getattr(self.recorder, "events", None), thread_id, getattr(record, "call_id", None)):
+                response = call()
         except BaseException as exc:
             self.recorder.failed(record, exc, elapsed_ms=(time.perf_counter() - clock) * 1000)
             raise
